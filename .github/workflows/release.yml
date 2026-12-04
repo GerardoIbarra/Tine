@@ -1,0 +1,68 @@
+name: Release (Debian 12 .deb + Binary)
+
+on:
+  push:
+    tags:
+      - 'v*'
+
+permissions:
+  contents: write
+
+jobs:
+  build-release:
+    name: Build Linux x86_64 (.deb + tarball)
+    runs-on: ubuntu-latest
+    container:
+      image: rust:1-bookworm
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install Debian 12 GTK4 / Libadwaita / Blueprint dependencies
+        run: |
+          apt-get update
+          apt-get install -y --no-install-recommends \
+            pkg-config \
+            libssl-dev \
+            libgtk-4-dev \
+            libadwaita-1-dev \
+            libgtksourceview-5-dev \
+            libglib2.0-dev-bin \
+            meson \
+            ninja-build \
+            python3-gi \
+            gir1.2-gtk-4.0 \
+            gir1.2-adw-1
+          rm -rf /var/lib/apt/lists/*
+
+      - name: Install blueprint-compiler (v0.14.0)
+        run: |
+          git clone --depth 1 --branch v0.14.0 \
+            https://gitlab.gnome.org/jwestman/blueprint-compiler.git /tmp/blueprint-compiler
+          meson setup /tmp/blueprint-compiler/_build /tmp/blueprint-compiler --prefix=/usr/local
+          ninja -C /tmp/blueprint-compiler/_build install
+          rm -rf /tmp/blueprint-compiler
+
+      - name: Build release binary
+        run: cargo build --release -p tine-app
+
+      - name: Package tarball and Debian .deb
+        run: |
+          mkdir -p dist
+          tar -C target/release -czf dist/tine-app-linux-x86_64.tar.gz tine-app
+
+          cargo install cargo-deb --locked
+          cargo deb -p tine-app --no-build --output dist/
+
+          (cd dist && sha256sum tine-app-linux-x86_64.tar.gz *.deb > SHA256SUMS)
+          ls -lh dist/
+
+      - name: Publish GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          generate_release_notes: true
+          files: |
+            dist/tine-app-linux-x86_64.tar.gz
+            dist/*.deb
+            dist/SHA256SUMS

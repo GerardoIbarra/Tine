@@ -1,6 +1,7 @@
 use std::env;
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::time::{SystemTime, UNIX_EPOCH};
 
 use serde::{Deserialize, Serialize};
 
@@ -13,6 +14,10 @@ pub const MAX_RECENT_REPOS: usize = 10;
 pub struct AppState {
     #[serde(default)]
     pub recent_repos: Vec<PathBuf>,
+    #[serde(default)]
+    pub last_update_check_unix: Option<u64>,
+    #[serde(default)]
+    pub dismissed_update_version: Option<String>,
 }
 
 impl AppState {
@@ -26,6 +31,22 @@ impl AppState {
     /// Return the most recently opened repository path, if any.
     pub fn last_repo(&self) -> Option<&Path> {
         self.recent_repos.first().map(PathBuf::as_path)
+    }
+
+    /// Returns `true` if at least `interval_secs` have elapsed since the last update check.
+    pub fn should_check_updates(&self, now_unix: u64, interval_secs: u64) -> bool {
+        match self.last_update_check_unix {
+            Some(last) => now_unix.saturating_sub(last) >= interval_secs,
+            None => true,
+        }
+    }
+
+    /// Current Unix timestamp in seconds.
+    pub fn now_unix() -> u64 {
+        SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map(|d| d.as_secs())
+            .unwrap_or(0)
     }
 
     /// Resolve `$XDG_CONFIG_HOME/tine/state.json` with fallback to `$HOME/.config/tine/state.json`.
@@ -119,9 +140,21 @@ mod tests {
         let mut original = AppState::default();
         original.record_repo(PathBuf::from("/home/dev/project-a"));
         original.record_repo(PathBuf::from("/home/dev/project-b"));
+        original.last_update_check_unix = Some(1_700_000_000);
+        original.dismissed_update_version = Some("0.2.0".to_string());
         original.save_to(&state_path).expect("save state");
 
         let loaded = AppState::load_from(&state_path);
         assert_eq!(loaded, original);
+    }
+
+    #[test]
+    fn throttles_update_checks_by_interval() {
+        let mut state = AppState::default();
+        assert!(state.should_check_updates(1_000, 3_600));
+
+        state.last_update_check_unix = Some(1_000);
+        assert!(!state.should_check_updates(2_000, 3_600));
+        assert!(state.should_check_updates(4_600, 3_600));
     }
 }

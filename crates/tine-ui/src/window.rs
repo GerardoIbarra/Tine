@@ -1,6 +1,8 @@
 use std::cell::{OnceCell, RefCell};
 use std::path::PathBuf;
+use std::process::Command;
 
+use gtk4::gdk;
 use gtk4::gio;
 use gtk4::glib;
 use gtk4::pango;
@@ -11,7 +13,7 @@ use libadwaita::prelude::*;
 use libadwaita::subclass::prelude::*;
 use tine_core::{
     AppState, CommitDetail, CommitSummary, FileChangeStatus, RefInfo, RefKind, RepoEvent,
-    RepoHandle, RepoService, RepoSnapshot,
+    RepoHandle, RepoService, RepoSnapshot, UpdateInfo, CHECK_INTERVAL_SECS,
 };
 
 mod imp {
@@ -26,6 +28,12 @@ mod imp {
         pub window_title: TemplateChild<adw::WindowTitle>,
         #[template_child]
         pub refresh_button: TemplateChild<gtk4::Button>,
+        #[template_child]
+        pub update_revealer: TemplateChild<gtk4::Revealer>,
+        #[template_child]
+        pub update_label: TemplateChild<gtk4::Label>,
+        #[template_child]
+        pub update_action_button: TemplateChild<gtk4::Button>,
         #[template_child]
         pub main_stack: TemplateChild<gtk4::Stack>,
         #[template_child]
@@ -66,6 +74,7 @@ mod imp {
         pub app_state: RefCell<AppState>,
         pub all_refs: RefCell<Vec<RefInfo>>,
         pub selected_commit_id: RefCell<Option<String>>,
+        pub pending_update: RefCell<Option<UpdateInfo>>,
 
         #[allow(deprecated)]
         pub file_chooser: RefCell<Option<gtk4::FileChooserNative>>,
@@ -95,6 +104,7 @@ mod imp {
             obj.setup_ref_filter();
             obj.setup_service();
             obj.load_recent_repos();
+            obj.maybe_check_updates();
         }
     }
 
@@ -145,6 +155,36 @@ impl TineWindow {
             }
         });
         self.add_action(&refresh_action);
+
+        let check_updates_action = gio::SimpleAction::new("check-updates", None);
+        let win_weak = self.downgrade();
+        check_updates_action.connect_activate(move |_, _| {
+            if let Some(win) = win_weak.upgrade() {
+                if let Some(handle) = win.imp().repo_handle.get() {
+                    win.show_toast("Buscando actualizaciones…");
+                    handle.check_updates(true);
+                }
+            }
+        });
+        self.add_action(&check_updates_action);
+
+        let apply_update_action = gio::SimpleAction::new("apply-update", None);
+        let win_weak = self.downgrade();
+        apply_update_action.connect_activate(move |_, _| {
+            if let Some(win) = win_weak.upgrade() {
+                win.trigger_pending_update();
+            }
+        });
+        self.add_action(&apply_update_action);
+
+        let dismiss_update_action = gio::SimpleAction::new("dismiss-update", None);
+        let win_weak = self.downgrade();
+        dismiss_update_action.connect_activate(move |_, _| {
+            if let Some(win) = win_weak.upgrade() {
+                win.dismiss_pending_update();
+            }
+        });
+        self.add_action(&dismiss_update_action);
     }
 
     fn setup_commits_list(&self) {
@@ -278,6 +318,54 @@ impl TineWindow {
         self.rebuild_recent_repos_list();
     }
 
+    fn maybe_check_updates(&self) {
+        let now = AppState::now_unix();
+        let should_check = self
+            .imp()
+            .app_state
+            .borrow()
+            .should_check_updates(now, CHECK_INTERVAL_SECS);
+        if should_check {
+            {
+                let mut state = self.imp().app_state.borrow_mut();
+                state.last_update_check_unix = Some(now);
+                let _ = state.save();
+            }
+            if let Some(handle) = self.imp().repo_handle.get() {
+                handle.check_updates(false);
+            }
+        }
+    }
+
+    #[allow(deprecated)]
+    fn trigger_pending_update(&self) {
+        let Some(info) = self.imp().pending_update.borrow().clone() else {
+            return;
+        };
+
+        if info.can_self_update {
+            self.imp().update_action_button.set_sensitive(false);
+            self.imp()
+                .update_action_button
+                .set_label("Actualizando…");
+            if let Some(handle) = self.imp().repo_handle.get() {
+                handle.install_update(info);
+            }
+        } else {
+            gtk4::show_uri(Some(self), &info.release_url, gdk::CURRENT_TIME);
+        }
+    }
+
+    fn dismiss_pending_update(&self) {
+        let imp = self.imp();
+        if let Some(info) = imp.pending_update.borrow_mut().take() {
+            let mut state = imp.app_state.borrow_mut();
+            state.dismissed_update_version = Some(info.version);
+            let _ = state.save();
+        }
+        imp.update_revealer.set_reveal_child(false);
+    }
+
     fn rebuild_recent_repos_list(&self) {
         let imp = self.imp();
         clear_list_box(&imp.recent_repos_list);
@@ -402,8 +490,26 @@ impl TineWindow {
             RepoEvent::CommitDetailLoaded(detail) => {
                 self.apply_commit_detail(detail);
             }
+            RepoEvent::UpdateAvailable(info) => {
+                self.present_update_banner(info);
+            }
+            RepoEvent::UpdateUpToDate => {
+                self.show_toast("Ya tienes la última versión de Tine");
+            }
+            RepoEvent::UpdateInstalled { exe_path, version } => {
+                self.show_toast(&format!("Actualizado a v{version}, reiniciando…"));
+                if let Err(err) = Command::new(&exe_path).spawn() {
+                    tracing::error!(%err, "failed to relaunch updated binary");
+                    self.show_toast("Actualizado. Cierra y vuelve a abrir Tine.");
+                    return;
+                }
+                if let Some(app) = self.application() {
+                    app.quit();
+                }
+            }
             RepoEvent::Error(msg) => {
                 tracing::warn!(%msg, "repo service reported an error");
+                self.imp().update_action_button.set_sensitive(true);
                 self.show_toast(&msg);
             }
         }
@@ -522,6 +628,26 @@ impl TineWindow {
             detail.diff
         };
         imp.diff_text_view.buffer().set_text(&diff_text);
+    }
+
+    fn present_update_banner(&self, info: UpdateInfo) {
+        let imp = self.imp();
+        if imp.app_state.borrow().dismissed_update_version.as_deref() == Some(info.version.as_str())
+        {
+            return;
+        }
+
+        imp.update_label
+            .set_label(&format!("Nueva versión {} disponible", info.tag_name));
+        let action_label = if info.can_self_update {
+            "Actualizar ahora"
+        } else {
+            "Ver versión"
+        };
+        imp.update_action_button.set_label(action_label);
+        imp.update_action_button.set_sensitive(true);
+        imp.pending_update.replace(Some(info));
+        imp.update_revealer.set_reveal_child(true);
     }
 
     fn show_toast(&self, message: &str) {

@@ -30,6 +30,48 @@ template $TineWindow : Adw.ApplicationWindow {
           action-name: "win.refresh";
           sensitive: false;
         }
+
+        [end]
+        Gtk.Button check_updates_button {
+          icon-name: "software-update-available-symbolic";
+          tooltip-text: "Buscar actualizaciones";
+          action-name: "win.check-updates";
+        }
+      }
+
+      Gtk.Revealer update_revealer {
+        reveal-child: false;
+        transition-type: slide_down;
+
+        child: Gtk.Box {
+          orientation: horizontal;
+          spacing: 10;
+          styles ["update-banner"]
+
+          Gtk.Image {
+            icon-name: "software-update-available-symbolic";
+          }
+
+          Gtk.Label update_label {
+            label: "Nueva versión disponible";
+            xalign: 0;
+            hexpand: true;
+            styles ["heading"]
+          }
+
+          Gtk.Button update_action_button {
+            label: "Actualizar ahora";
+            action-name: "win.apply-update";
+            styles ["suggested-action"]
+          }
+
+          Gtk.Button update_dismiss_button {
+            icon-name: "window-close-symbolic";
+            tooltip-text: "Ignorar esta versión";
+            action-name: "win.dismiss-update";
+            styles ["flat"]
+          }
+        };
       }
 
       Gtk.Stack main_stack {

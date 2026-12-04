@@ -15,10 +15,15 @@ repository = "https://github.com/GerardoIbarra/Tine"
 [workspace.dependencies]
 # Core
 gix = { version = "0.70", default-features = false, features = ["basic", "status"] }
-tokio = { version = "1", features = ["rt-multi-thread", "sync", "process", "macros"] }
+tokio = { version = "1", features = ["rt-multi-thread", "sync", "process", "macros", "time"] }
 async-channel = "2"
+flate2 = "1"
+reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls"] }
+semver = "1"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
+sha2 = "0.10"
+tar = "0.4"
 thiserror = "2"
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }

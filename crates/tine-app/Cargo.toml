@@ -3,6 +3,7 @@ name = "tine-app"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
+description = "Cliente Git nativo, rápido y minimalista para Linux (Rust + GTK 4 + Libadwaita)"
 
 [[bin]]
 name = "tine-app"
@@ -11,3 +12,14 @@ path = "src/main.rs"
 [dependencies]
 tine-ui.workspace = true
 tracing-subscriber.workspace = true
+
+[package.metadata.deb]
+maintainer = "Gerardo Ibarra"
+section = "devel"
+priority = "optional"
+depends = "$auto, git"
+assets = [
+    ["target/release/tine-app", "usr/bin/tine-app", "755"],
+    ["data/io.github.gerardoibarra.Tine.desktop.in", "usr/share/applications/io.github.gerardoibarra.Tine.desktop", "644"],
+    ["data/icons/hicolor/scalable/apps/io.github.gerardoibarra.Tine.svg", "usr/share/icons/hicolor/scalable/apps/io.github.gerardoibarra.Tine.svg", "644"],
+]

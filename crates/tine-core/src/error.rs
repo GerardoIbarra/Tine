@@ -21,6 +21,9 @@ pub enum CoreError {
     #[error("error guardando estado de la aplicación: {0}")]
     State(String),
 
+    #[error("error al comprobar o aplicar actualización: {0}")]
+    Update(String),
+
     #[error("error de E/S: {0}")]
     Io(#[from] std::io::Error),
 }

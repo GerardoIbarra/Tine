@@ -6,6 +6,9 @@ use async_channel::{Receiver, Sender};
 use crate::git::cli::GitCliRunner;
 use crate::git::reader::{GitReader, DEFAULT_COMMIT_LIMIT};
 use crate::model::{CommitDetail, RepoSnapshot};
+use crate::updater::{
+    check_for_updates, download_and_apply_update, UpdateInfo, CURRENT_VERSION,
+};
 
 /// Commands sent from the UI thread to the background `RepoService`.
 #[derive(Debug, Clone)]
@@ -13,6 +16,8 @@ pub enum RepoCommand {
     OpenRepo { path: PathBuf },
     Refresh,
     LoadCommitDetail { commit_id: String },
+    CheckUpdates { force: bool },
+    InstallUpdate(UpdateInfo),
     Shutdown,
 }
 
@@ -21,6 +26,9 @@ pub enum RepoCommand {
 pub enum RepoEvent {
     RepoLoaded(RepoSnapshot),
     CommitDetailLoaded(CommitDetail),
+    UpdateAvailable(UpdateInfo),
+    UpdateUpToDate,
+    UpdateInstalled { exe_path: PathBuf, version: String },
     Error(String),
 }
 
@@ -49,12 +57,20 @@ impl RepoHandle {
         self.send(RepoCommand::LoadCommitDetail { commit_id });
     }
 
+    pub fn check_updates(&self, force: bool) {
+        self.send(RepoCommand::CheckUpdates { force });
+    }
+
+    pub fn install_update(&self, info: UpdateInfo) {
+        self.send(RepoCommand::InstallUpdate(info));
+    }
+
     pub fn shutdown(&self) {
         self.send(RepoCommand::Shutdown);
     }
 }
 
-/// Background worker owning the Tokio runtime for all Git I/O.
+/// Background worker owning the Tokio runtime for all Git I/O and update checks.
 pub struct RepoService;
 
 impl RepoService {
@@ -127,6 +143,37 @@ async fn run_loop(cmd_rx: Receiver<RepoCommand>, evt_tx: Sender<RepoEvent>) {
                         Err(err) => {
                             let _ = evt_tx.send(RepoEvent::Error(err.to_string())).await;
                         }
+                    }
+                }
+            }
+            RepoCommand::CheckUpdates { force } => {
+                match check_for_updates(CURRENT_VERSION).await {
+                    Ok(Some(info)) => {
+                        let _ = evt_tx.send(RepoEvent::UpdateAvailable(info)).await;
+                    }
+                    Ok(None) => {
+                        if force {
+                            let _ = evt_tx.send(RepoEvent::UpdateUpToDate).await;
+                        }
+                    }
+                    Err(err) => {
+                        tracing::debug!(%err, "update check failed");
+                        if force {
+                            let _ = evt_tx.send(RepoEvent::Error(err.to_string())).await;
+                        }
+                    }
+                }
+            }
+            RepoCommand::InstallUpdate(info) => {
+                let version = info.version.clone();
+                match download_and_apply_update(&info).await {
+                    Ok(exe_path) => {
+                        let _ = evt_tx
+                            .send(RepoEvent::UpdateInstalled { exe_path, version })
+                            .await;
+                    }
+                    Err(err) => {
+                        let _ = evt_tx.send(RepoEvent::Error(err.to_string())).await;
                     }
                 }
             }
