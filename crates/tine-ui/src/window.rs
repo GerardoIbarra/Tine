@@ -17,6 +17,7 @@ use tine_core::{
     CHECK_INTERVAL_SECS,
 };
 
+use crate::personal_stats::TinePersonalStatsView;
 use crate::repo_view::{clear_list_box, SharedAvatarCache, TineRepoView};
 
 mod imp {
@@ -120,6 +121,15 @@ impl TineWindow {
         });
         self.add_action(&open_action);
 
+        let personal_stats_action = gio::SimpleAction::new("personal-stats", None);
+        let win_weak = self.downgrade();
+        personal_stats_action.connect_activate(move |_, _| {
+            if let Some(win) = win_weak.upgrade() {
+                win.open_personal_stats_tab();
+            }
+        });
+        self.add_action(&personal_stats_action);
+
         let close_tab_action = gio::SimpleAction::new("close-tab", None);
         let win_weak = self.downgrade();
         close_tab_action.connect_activate(move |_, _| {
@@ -138,6 +148,8 @@ impl TineWindow {
             if let Some(win) = win_weak.upgrade() {
                 if let Some(view) = win.active_repo_view() {
                     view.refresh();
+                } else if win.active_personal_stats_view().is_some() {
+                    win.reload_personal_stats();
                 }
             }
         });
@@ -338,6 +350,70 @@ impl TineWindow {
             .and_then(|page| page.child().downcast::<TineRepoView>().ok())
     }
 
+    fn active_personal_stats_view(&self) -> Option<TinePersonalStatsView> {
+        self.imp()
+            .tab_view
+            .selected_page()
+            .and_then(|page| page.child().downcast::<TinePersonalStatsView>().ok())
+    }
+
+    fn find_personal_stats_tab(&self) -> Option<(adw::TabPage, TinePersonalStatsView)> {
+        let tab_view = &self.imp().tab_view;
+        for idx in 0..tab_view.n_pages() {
+            let page = tab_view.nth_page(idx);
+            if let Ok(view) = page.child().downcast::<TinePersonalStatsView>() {
+                return Some((page, view));
+            }
+        }
+        None
+    }
+
+    fn collect_known_repo_paths(&self) -> Vec<PathBuf> {
+        let mut paths = Vec::new();
+        let tab_view = &self.imp().tab_view;
+        for idx in 0..tab_view.n_pages() {
+            if let Ok(view) = tab_view.nth_page(idx).child().downcast::<TineRepoView>() {
+                let p = view.root_path();
+                if !p.as_os_str().is_empty() && !paths.contains(&p) {
+                    paths.push(p);
+                }
+            }
+        }
+        for p in &self.imp().app_state.borrow().recent_repos {
+            if !paths.contains(p) {
+                paths.push(p.clone());
+            }
+        }
+        paths
+    }
+
+    fn open_personal_stats_tab(&self) {
+        let imp = self.imp();
+        if let Some((page, _)) = self.find_personal_stats_tab() {
+            imp.tab_view.set_selected_page(&page);
+        } else if let Some(handle) = imp.repo_handle.get().cloned() {
+            let view = TinePersonalStatsView::new(handle);
+            let page = imp.tab_view.append(&view);
+            page.set_title("Mis estadísticas");
+            page.set_tooltip("Estadísticas personales entre tus repositorios");
+            imp.tab_view.set_selected_page(&page);
+        }
+        imp.main_stack.set_visible_child_name("repo");
+        self.sync_header_with_active_tab();
+        self.reload_personal_stats();
+    }
+
+    fn reload_personal_stats(&self) {
+        let paths = self.collect_known_repo_paths();
+        if paths.is_empty() {
+            self.show_toast("Abre al menos un repositorio para ver tus estadísticas personales");
+            return;
+        }
+        if let Some(handle) = self.imp().repo_handle.get() {
+            handle.load_personal_stats(paths);
+        }
+    }
+
     fn find_tab_by_path(&self, path: &Path) -> Option<(adw::TabPage, TineRepoView)> {
         let tab_view = &self.imp().tab_view;
         for idx in 0..tab_view.n_pages() {
@@ -356,6 +432,11 @@ impl TineWindow {
         if let Some(view) = self.active_repo_view() {
             imp.window_title.set_title(&view.repo_name());
             imp.window_title.set_subtitle(&view.subtitle());
+            imp.refresh_button.set_sensitive(true);
+        } else if self.active_personal_stats_view().is_some() {
+            imp.window_title.set_title("Mis estadísticas");
+            imp.window_title
+                .set_subtitle("Resumen personal multi-repositorio");
             imp.refresh_button.set_sensitive(true);
         } else {
             imp.window_title.set_title("Tine");
@@ -383,6 +464,14 @@ impl TineWindow {
             RepoEvent::RepoStatsLoaded { repo_path, entries } => {
                 if let Some((_, view)) = self.find_tab_by_path(&repo_path) {
                     view.apply_stats_entries(entries);
+                }
+            }
+            RepoEvent::PersonalStatsLoaded {
+                default_identity,
+                repos,
+            } => {
+                if let Some((_, view)) = self.find_personal_stats_tab() {
+                    view.apply_data(default_identity, repos);
                 }
             }
             RepoEvent::WorkingTreeLoaded { repo_path, status } => {

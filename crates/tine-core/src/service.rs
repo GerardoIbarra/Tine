@@ -26,6 +26,9 @@ pub enum RepoCommand {
     LoadRepoStats {
         path: PathBuf,
     },
+    LoadPersonalStats {
+        repo_paths: Vec<PathBuf>,
+    },
     LoadWorkingTree {
         path: PathBuf,
     },
@@ -103,6 +106,10 @@ pub enum RepoEvent {
         repo_path: PathBuf,
         entries: Vec<StatsCommitEntry>,
     },
+    PersonalStatsLoaded {
+        default_identity: Vec<String>,
+        repos: Vec<(String, PathBuf, Vec<StatsCommitEntry>)>,
+    },
     WorkingTreeLoaded {
         repo_path: PathBuf,
         status: WorkingTreeStatus,
@@ -161,6 +168,10 @@ impl RepoHandle {
 
     pub fn load_repo_stats(&self, path: PathBuf) {
         self.send(RepoCommand::LoadRepoStats { path });
+    }
+
+    pub fn load_personal_stats(&self, repo_paths: Vec<PathBuf>) {
+        self.send(RepoCommand::LoadPersonalStats { repo_paths });
     }
 
     pub fn load_working_tree(&self, path: PathBuf) {
@@ -346,6 +357,29 @@ async fn run_loop(cmd_rx: Receiver<RepoCommand>, evt_tx: Sender<RepoEvent>) {
                     let _ = evt_tx.send(RepoEvent::Error(err.to_string())).await;
                 }
             },
+            RepoCommand::LoadPersonalStats { repo_paths } => {
+                let default_identity = cli.global_user_identity().await;
+                let mut repos = Vec::new();
+                for path in repo_paths {
+                    if !path.exists() {
+                        continue;
+                    }
+                    if let Ok(entries) = cli.repo_stats_entries(&path).await {
+                        let name = path
+                            .file_name()
+                            .and_then(|n| n.to_str())
+                            .unwrap_or("Repositorio")
+                            .to_string();
+                        repos.push((name, path, entries));
+                    }
+                }
+                let _ = evt_tx
+                    .send(RepoEvent::PersonalStatsLoaded {
+                        default_identity,
+                        repos,
+                    })
+                    .await;
+            }
             RepoCommand::LoadWorkingTree { path } => {
                 emit_working_tree(&cli, &evt_tx, &path).await;
             }

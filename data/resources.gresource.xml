@@ -3,6 +3,7 @@
   <gresource prefix="/io/github/gerardoibarra/Tine">
     <file preprocess="xml-stripblanks">ui/window.ui</file>
     <file preprocess="xml-stripblanks">ui/repo_view.ui</file>
+    <file preprocess="xml-stripblanks">ui/personal_stats.ui</file>
     <file>style.css</file>
   </gresource>
 </gresources>

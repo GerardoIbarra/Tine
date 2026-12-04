@@ -1,6 +1,7 @@
 //! Repository statistics engine (date range, contributor, merge, and bot filters).
 
 use std::collections::{BTreeMap, HashMap, HashSet};
+use std::path::PathBuf;
 
 /// Lightweight commit metadata loaded across the full repository history for statistics.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -81,6 +82,30 @@ pub struct RepoStatsReport {
     pub by_weekday: Vec<ChartBucket>,
     pub by_hour: Vec<ChartBucket>,
     pub contributors: Vec<ContributorStat>,
+}
+
+/// Per-repository commit share inside the personal multi-repo statistics dashboard.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PersonalRepoBreakdown {
+    pub repo_name: String,
+    pub repo_path: PathBuf,
+    pub commits: usize,
+    pub share_permille: u32,
+}
+
+/// Aggregated personal statistics across multiple local repositories.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PersonalStatsReport {
+    pub total_commits: usize,
+    pub active_repos: usize,
+    pub active_days: usize,
+    pub current_streak_days: usize,
+    pub longest_streak_days: usize,
+    pub timeline_title: String,
+    pub timeline: Vec<ChartBucket>,
+    pub by_weekday: Vec<ChartBucket>,
+    pub by_hour: Vec<ChartBucket>,
+    pub by_repo: Vec<PersonalRepoBreakdown>,
 }
 
 /// Parse `git log --date=raw --format=%H%x1f%an%x1f%ae%x1f%ad%x1f%P` output into `StatsCommitEntry` rows.
@@ -272,6 +297,182 @@ pub fn compute_repo_stats(
         by_hour,
         contributors,
     }
+}
+
+/// Compute personal statistics aggregated across multiple repositories.
+///
+/// `identity_terms` is a list of lowercased substrings (e.g. user email(s) or name)
+/// used to match the user's own commits across repositories. If empty, all commits are included.
+pub fn compute_personal_stats(
+    repos: &[(String, PathBuf, Vec<StatsCommitEntry>)],
+    identity_terms: &[String],
+    filter: &StatsFilter,
+    now_unix: i64,
+) -> PersonalStatsReport {
+    let (min_ts, max_ts) = resolve_time_bounds(filter, now_unix);
+    let normalized_terms: Vec<String> = identity_terms
+        .iter()
+        .map(|t| t.trim().to_lowercase())
+        .filter(|t| !t.is_empty())
+        .collect();
+
+    let mut matched: Vec<&StatsCommitEntry> = Vec::new();
+    let mut repo_counts: Vec<(String, PathBuf, usize)> = Vec::new();
+
+    for (name, path, entries) in repos {
+        let mut count_for_repo = 0usize;
+        for entry in entries {
+            if filter.exclude_merges && entry.is_merge {
+                continue;
+            }
+            if filter.exclude_bots && is_bot_author(&entry.author_name, &entry.author_email) {
+                continue;
+            }
+            if let Some(min) = min_ts {
+                if entry.timestamp < min {
+                    continue;
+                }
+            }
+            if let Some(max) = max_ts {
+                if entry.timestamp > max {
+                    continue;
+                }
+            }
+            if !normalized_terms.is_empty() {
+                let email_lc = entry.author_email.to_lowercase();
+                let name_lc = entry.author_name.to_lowercase();
+                let is_me = normalized_terms
+                    .iter()
+                    .any(|term| email_lc.contains(term) || name_lc.contains(term));
+                if !is_me {
+                    continue;
+                }
+            }
+            matched.push(entry);
+            count_for_repo += 1;
+        }
+        if count_for_repo > 0 {
+            repo_counts.push((name.clone(), path.clone(), count_for_repo));
+        }
+    }
+
+    let total_commits = matched.len();
+    let mut active_day_set: HashSet<i64> = HashSet::new();
+    let mut weekday_counts = [0usize; 7];
+    let mut hour_counts = [0usize; 24];
+    let mut earliest_ts = i64::MAX;
+    let mut latest_ts = i64::MIN;
+    let mut latest_tz_offset = 0i64;
+
+    for entry in &matched {
+        let local_ts = entry.timestamp + entry.tz_offset_secs;
+        let day_index = local_ts.div_euclid(86_400);
+        active_day_set.insert(day_index);
+
+        let weekday = (day_index + 3).rem_euclid(7) as usize;
+        weekday_counts[weekday] += 1;
+
+        let hour = (local_ts.rem_euclid(86_400) / 3_600) as usize;
+        hour_counts[hour] += 1;
+
+        if local_ts > latest_ts {
+            latest_ts = local_ts;
+            latest_tz_offset = entry.tz_offset_secs;
+        }
+        earliest_ts = earliest_ts.min(local_ts);
+    }
+
+    let today_day = (now_unix + latest_tz_offset).div_euclid(86_400);
+    let (current_streak_days, longest_streak_days) = compute_streaks(&active_day_set, today_day);
+
+    let (timeline_title, timeline) = build_timeline(&matched, earliest_ts, latest_ts);
+
+    let weekday_labels = ["Lun", "Mar", "Mié", "Jue", "Vie", "Sáb", "Dom"];
+    let by_weekday = weekday_labels
+        .iter()
+        .enumerate()
+        .map(|(idx, label)| ChartBucket {
+            label: (*label).to_string(),
+            count: weekday_counts[idx],
+        })
+        .collect();
+
+    let by_hour = (0..24)
+        .map(|h| ChartBucket {
+            label: format!("{h:02}h"),
+            count: hour_counts[h],
+        })
+        .collect();
+
+    repo_counts.sort_by(|a, b| b.2.cmp(&a.2).then_with(|| a.0.cmp(&b.0)));
+    let by_repo = repo_counts
+        .into_iter()
+        .map(|(repo_name, repo_path, commits)| PersonalRepoBreakdown {
+            repo_name,
+            repo_path,
+            commits,
+            share_permille: if total_commits > 0 {
+                ((commits as u64 * 1000) / total_commits as u64) as u32
+            } else {
+                0
+            },
+        })
+        .collect::<Vec<_>>();
+
+    PersonalStatsReport {
+        total_commits,
+        active_repos: by_repo.len(),
+        active_days: active_day_set.len(),
+        current_streak_days,
+        longest_streak_days,
+        timeline_title,
+        timeline,
+        by_weekday,
+        by_hour,
+        by_repo,
+    }
+}
+
+fn compute_streaks(days: &HashSet<i64>, today_day: i64) -> (usize, usize) {
+    if days.is_empty() {
+        return (0, 0);
+    }
+    let mut sorted: Vec<i64> = days.iter().copied().collect();
+    sorted.sort_unstable();
+
+    let mut longest = 1usize;
+    let mut run = 1usize;
+    for pair in sorted.windows(2) {
+        if pair[1] == pair[0] + 1 {
+            run += 1;
+            longest = longest.max(run);
+        } else {
+            run = 1;
+        }
+    }
+
+    // Current streak counts consecutive days ending today or yesterday.
+    let anchor = if days.contains(&today_day) {
+        Some(today_day)
+    } else if days.contains(&(today_day - 1)) {
+        Some(today_day - 1)
+    } else {
+        None
+    };
+
+    let current = match anchor {
+        Some(mut d) => {
+            let mut count = 0usize;
+            while days.contains(&d) {
+                count += 1;
+                d -= 1;
+            }
+            count
+        }
+        None => 0,
+    };
+
+    (current, longest)
 }
 
 /// Parse a `YYYY-MM-DD` string into Unix seconds (start of UTC day).
@@ -519,5 +720,69 @@ mod tests {
         let report = compute_repo_stats(&parsed, &StatsFilter::default(), ts);
         assert_eq!(report.by_hour[8].count, 1);
         assert_eq!(report.by_hour[14].count, 0);
+    }
+
+    #[test]
+    fn aggregates_personal_stats_across_repos_with_streaks() {
+        let day1 = parse_ymd_date("2026-12-02").unwrap() + 15 * 3_600;
+        let day2 = parse_ymd_date("2026-12-03").unwrap() + 15 * 3_600;
+        let day3 = parse_ymd_date("2026-12-04").unwrap() + 15 * 3_600;
+
+        let repo_a = (
+            "RepoA".to_string(),
+            PathBuf::from("/tmp/repo-a"),
+            vec![
+                StatsCommitEntry {
+                    id: "a1".into(),
+                    author_name: "Luis Ibarra".into(),
+                    author_email: "luis@example.com".into(),
+                    timestamp: day1,
+                    tz_offset_secs: -6 * 3_600,
+                    is_merge: false,
+                },
+                StatsCommitEntry {
+                    id: "a2".into(),
+                    author_name: "Other Dev".into(),
+                    author_email: "other@example.com".into(),
+                    timestamp: day2,
+                    tz_offset_secs: -6 * 3_600,
+                    is_merge: false,
+                },
+            ],
+        );
+        let repo_b = (
+            "RepoB".to_string(),
+            PathBuf::from("/tmp/repo-b"),
+            vec![
+                StatsCommitEntry {
+                    id: "b1".into(),
+                    author_name: "luis".into(),
+                    author_email: "123+luis@users.noreply.github.com".into(),
+                    timestamp: day2,
+                    tz_offset_secs: -6 * 3_600,
+                    is_merge: false,
+                },
+                StatsCommitEntry {
+                    id: "b2".into(),
+                    author_name: "Luis Ibarra".into(),
+                    author_email: "luis@example.com".into(),
+                    timestamp: day3,
+                    tz_offset_secs: -6 * 3_600,
+                    is_merge: false,
+                },
+            ],
+        );
+
+        let identity = vec!["luis@example.com".to_string(), "luis".to_string()];
+        let report =
+            compute_personal_stats(&[repo_a, repo_b], &identity, &StatsFilter::default(), day3);
+
+        assert_eq!(report.total_commits, 3);
+        assert_eq!(report.active_repos, 2);
+        assert_eq!(report.active_days, 3);
+        assert_eq!(report.current_streak_days, 3);
+        assert_eq!(report.longest_streak_days, 3);
+        assert_eq!(report.by_repo[0].repo_name, "RepoB");
+        assert_eq!(report.by_repo[0].commits, 2);
     }
 }

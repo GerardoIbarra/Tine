@@ -1,4 +1,5 @@
 mod graph_cell;
+mod personal_stats;
 mod repo_view;
 mod stats_chart;
 pub mod window;

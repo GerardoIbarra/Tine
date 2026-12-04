@@ -1,0 +1,269 @@
+using Gtk 4.0;
+using Adw 1;
+
+template $TinePersonalStatsView : Gtk.Box {
+  orientation: vertical;
+  hexpand: true;
+  vexpand: true;
+
+  Gtk.ScrolledWindow {
+    vexpand: true;
+    hexpand: true;
+
+    child: Gtk.Box {
+      orientation: vertical;
+      spacing: 14;
+      margin-top: 16;
+      margin-bottom: 20;
+      margin-start: 18;
+      margin-end: 18;
+
+      Gtk.Box {
+        orientation: vertical;
+        spacing: 10;
+        styles ["card", "stats-card"]
+
+        Gtk.Box {
+          orientation: horizontal;
+          spacing: 10;
+
+          Gtk.Label {
+            label: "Periodo:";
+            styles ["caption", "dim-label"]
+          }
+
+          Gtk.DropDown date_dropdown {
+            model: Gtk.StringList {
+              strings [
+                "Todo el historial",
+                "Últimos 7 días",
+                "Últimos 30 días",
+                "Últimos 90 días",
+                "Último año",
+                "Rango personalizado",
+              ]
+            };
+          }
+
+          Gtk.Box custom_dates_box {
+            orientation: horizontal;
+            spacing: 6;
+            visible: false;
+
+            Gtk.Entry from_entry {
+              placeholder-text: "Desde YYYY-MM-DD";
+              width-chars: 15;
+            }
+
+            Gtk.Label {
+              label: "→";
+              styles ["dim-label"]
+            }
+
+            Gtk.Entry to_entry {
+              placeholder-text: "Hasta YYYY-MM-DD";
+              width-chars: 15;
+            }
+          }
+
+          Gtk.Label {
+            label: "Tu identidad:";
+            margin-start: 6;
+            styles ["caption", "dim-label"]
+          }
+
+          Gtk.Entry identity_entry {
+            hexpand: true;
+            placeholder-text: "correo@ejemplo.com, tu nombre (separados por coma)";
+            tooltip-text: "Filtra tus commits por correo o nombre. Puedes poner varios separados por coma.";
+          }
+        }
+
+        Gtk.Box {
+          orientation: horizontal;
+          spacing: 14;
+
+          Gtk.CheckButton no_merges_check {
+            label: "Excluir merges (--no-merges)";
+            active: true;
+          }
+
+          Gtk.Label repos_scanned_label {
+            label: "Cargando repositorios…";
+            hexpand: true;
+            xalign: 0;
+            styles ["caption", "dim-label"]
+          }
+
+          Gtk.Button reset_button {
+            label: "Limpiar filtros";
+            styles ["flat"]
+          }
+        }
+      }
+
+      Gtk.Box {
+        orientation: horizontal;
+        homogeneous: true;
+        spacing: 12;
+
+        Gtk.Box {
+          orientation: vertical;
+          spacing: 2;
+          styles ["card", "stats-card"]
+
+          Gtk.Label {
+            label: "Tus commits";
+            xalign: 0;
+            styles ["caption", "dim-label"]
+          }
+
+          Gtk.Label kpi_commits_label {
+            label: "—";
+            xalign: 0;
+            styles ["title-2"]
+          }
+        }
+
+        Gtk.Box {
+          orientation: vertical;
+          spacing: 2;
+          styles ["card", "stats-card"]
+
+          Gtk.Label {
+            label: "Repositorios activos";
+            xalign: 0;
+            styles ["caption", "dim-label"]
+          }
+
+          Gtk.Label kpi_repos_label {
+            label: "—";
+            xalign: 0;
+            styles ["title-2"]
+          }
+        }
+
+        Gtk.Box {
+          orientation: vertical;
+          spacing: 2;
+          styles ["card", "stats-card"]
+
+          Gtk.Label {
+            label: "Días activos";
+            xalign: 0;
+            styles ["caption", "dim-label"]
+          }
+
+          Gtk.Label kpi_days_label {
+            label: "—";
+            xalign: 0;
+            styles ["title-2"]
+          }
+        }
+
+        Gtk.Box {
+          orientation: vertical;
+          spacing: 2;
+          styles ["card", "stats-card"]
+
+          Gtk.Label {
+            label: "Racha (actual / máx)";
+            xalign: 0;
+            styles ["caption", "dim-label"]
+          }
+
+          Gtk.Label kpi_streak_label {
+            label: "—";
+            xalign: 0;
+            styles ["title-2"]
+          }
+        }
+      }
+
+      Gtk.Box {
+        orientation: vertical;
+        spacing: 8;
+        styles ["card", "stats-card"]
+
+        Gtk.Label timeline_title_label {
+          label: "Tus commits en el tiempo";
+          xalign: 0;
+          styles ["heading"]
+        }
+
+        Gtk.Box timeline_host {
+          orientation: vertical;
+          hexpand: true;
+        }
+      }
+
+      Gtk.Box {
+        orientation: horizontal;
+        homogeneous: true;
+        spacing: 12;
+
+        Gtk.Box {
+          orientation: vertical;
+          spacing: 8;
+          styles ["card", "stats-card"]
+
+          Gtk.Label {
+            label: "Por día de la semana";
+            xalign: 0;
+            styles ["heading"]
+          }
+
+          Gtk.Box weekday_host {
+            orientation: vertical;
+            hexpand: true;
+          }
+        }
+
+        Gtk.Box {
+          orientation: vertical;
+          spacing: 8;
+          styles ["card", "stats-card"]
+
+          Gtk.Label {
+            label: "Por hora del día (hora local)";
+            xalign: 0;
+            styles ["heading"]
+          }
+
+          Gtk.Box hour_host {
+            orientation: vertical;
+            hexpand: true;
+          }
+        }
+      }
+
+      Gtk.Box {
+        orientation: vertical;
+        spacing: 8;
+        styles ["card", "stats-card"]
+
+        Gtk.Box {
+          orientation: horizontal;
+          spacing: 8;
+
+          Gtk.Label {
+            label: "Actividad por repositorio";
+            xalign: 0;
+            hexpand: true;
+            styles ["heading"]
+          }
+
+          Gtk.Label {
+            label: "Haz clic en un repo para abrirlo";
+            styles ["caption", "dim-label"]
+          }
+        }
+
+        Gtk.ListBox repos_list {
+          selection-mode: none;
+          styles ["boxed-list"]
+        }
+      }
+    };
+  }
+}

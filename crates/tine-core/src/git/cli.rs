@@ -285,6 +285,28 @@ impl GitCliRunner {
         let raw = String::from_utf8_lossy(&output.stdout);
         normalize_remote_web_url(raw.trim())
     }
+
+    /// Read global Git `user.name` and `user.email` to prefill personal statistics identity.
+    pub async fn global_user_identity(&self) -> Vec<String> {
+        let mut terms = Vec::new();
+        for key in ["user.email", "user.name"] {
+            if let Ok(output) = Command::new("git")
+                .args(["config", "--global", "--get", key])
+                .output()
+                .await
+            {
+                if output.status.success() {
+                    let val = String::from_utf8_lossy(&output.stdout).trim().to_string();
+                    if !val.is_empty()
+                        && !terms.iter().any(|t: &String| t.eq_ignore_ascii_case(&val))
+                    {
+                        terms.push(val);
+                    }
+                }
+            }
+        }
+        terms
+    }
 }
 
 async fn run_git_checked(repo_root: &Path, args: &[&str]) -> Result<()> {

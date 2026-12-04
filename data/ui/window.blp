@@ -18,6 +18,13 @@ template $TineWindow : Adw.ApplicationWindow {
           action-name: "win.open-repo";
         }
 
+        [start]
+        Gtk.Button personal_stats_button {
+          icon-name: "avatar-default-symbolic";
+          tooltip-text: "Mis estadísticas personales";
+          action-name: "win.personal-stats";
+        }
+
         title-widget: Adw.WindowTitle window_title {
           title: "Tine";
           subtitle: "Sin repositorio abierto";
