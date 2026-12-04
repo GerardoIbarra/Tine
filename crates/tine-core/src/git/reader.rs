@@ -117,11 +117,7 @@ impl GitReader {
             });
         }
 
-        refs.sort_by(|a, b| {
-            b.is_head
-                .cmp(&a.is_head)
-                .then_with(|| a.name.cmp(&b.name))
-        });
+        refs.sort_by(|a, b| b.is_head.cmp(&a.is_head).then_with(|| a.name.cmp(&b.name)));
 
         Ok(refs)
     }
@@ -130,7 +126,10 @@ impl GitReader {
     pub fn list_commits(&self, refs: &[RefInfo], limit: usize) -> Result<Vec<CommitSummary>> {
         let mut ref_map: HashMap<&str, Vec<RefInfo>> = HashMap::new();
         for r in refs {
-            ref_map.entry(r.target_id.as_str()).or_default().push(r.clone());
+            ref_map
+                .entry(r.target_id.as_str())
+                .or_default()
+                .push(r.clone());
         }
 
         let mut seen_tips = HashSet::new();
@@ -163,7 +162,9 @@ impl GitReader {
         let walk = self
             .repo
             .rev_walk(tips)
-            .sorting(gix::revision::walk::Sorting::ByCommitTime(Default::default()))
+            .sorting(gix::revision::walk::Sorting::ByCommitTime(
+                Default::default(),
+            ))
             .all()
             .map_err(|e| CoreError::HeadRead(e.to_string()))?;
 
@@ -183,7 +184,12 @@ impl GitReader {
                 .message_raw()
                 .map(|m| String::from_utf8_lossy(m.as_ref()).into_owned())
                 .unwrap_or_default();
-            let summary = raw_msg.lines().next().unwrap_or_default().trim().to_string();
+            let summary = raw_msg
+                .lines()
+                .next()
+                .unwrap_or_default()
+                .trim()
+                .to_string();
             let body = raw_msg.trim().to_string();
 
             let (author_name, author_email) = commit

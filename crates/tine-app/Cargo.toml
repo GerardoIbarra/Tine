@@ -3,6 +3,7 @@ name = "tine-app"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
+repository.workspace = true
 description = "Cliente Git nativo, rápido y minimalista para Linux (Rust + GTK 4 + Libadwaita)"
 
 [[bin]]

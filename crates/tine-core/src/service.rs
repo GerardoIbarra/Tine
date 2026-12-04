@@ -144,24 +144,22 @@ async fn run_loop(cmd_rx: Receiver<RepoCommand>, evt_tx: Sender<RepoEvent>) {
                     }
                 }
             }
-            RepoCommand::CheckUpdates { force } => {
-                match check_for_updates(CURRENT_VERSION).await {
-                    Ok(Some(info)) => {
-                        let _ = evt_tx.send(RepoEvent::UpdateAvailable(info)).await;
-                    }
-                    Ok(None) => {
-                        if force {
-                            let _ = evt_tx.send(RepoEvent::UpdateUpToDate).await;
-                        }
-                    }
-                    Err(err) => {
-                        tracing::debug!(%err, "update check failed");
-                        if force {
-                            let _ = evt_tx.send(RepoEvent::Error(err.to_string())).await;
-                        }
+            RepoCommand::CheckUpdates { force } => match check_for_updates(CURRENT_VERSION).await {
+                Ok(Some(info)) => {
+                    let _ = evt_tx.send(RepoEvent::UpdateAvailable(info)).await;
+                }
+                Ok(None) => {
+                    if force {
+                        let _ = evt_tx.send(RepoEvent::UpdateUpToDate).await;
                     }
                 }
-            }
+                Err(err) => {
+                    tracing::debug!(%err, "update check failed");
+                    if force {
+                        let _ = evt_tx.send(RepoEvent::Error(err.to_string())).await;
+                    }
+                }
+            },
             RepoCommand::InstallUpdate(info) => {
                 let version = info.version.clone();
                 match download_and_apply_update(&info).await {
