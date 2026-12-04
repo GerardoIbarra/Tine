@@ -129,25 +129,83 @@ tine/
 
 ---
 
-## Requisitos de desarrollo (Linux)
+## Instalación y desarrollo en Debian 12 (Bookworm)
+
+### Opción A — Nativa (`apt` + Rust)
+
+```bash
+# 1. Clonar el repositorio
+git clone https://github.com/GerardoIbarra/Tine.git
+cd Tine
+
+# 2. Instalar dependencias de Debian 12 (GTK 4, Libadwaita, blueprint-compiler, etc.)
+make setup-debian12
+
+# 3. Instalar Rust (solo si aún no lo tienes)
+curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh
+source "$HOME/.cargo/env"
+
+# 4. Correr tests y ejecutar en modo desarrollo
+make test
+make run
+# O abrir un repositorio directamente:
+make run REPO=/ruta/a/tu/repo
+```
+
+Para instalarlo en tu usuario y abrirlo desde el menú de aplicaciones (con soporte de auto-actualización en 1 clic):
+
+```bash
+cargo install --path crates/tine-app
+install -Dm644 data/io.github.gerardoibarra.Tine.desktop.in ~/.local/share/applications/io.github.gerardoibarra.Tine.desktop
+install -Dm644 data/icons/hicolor/scalable/apps/io.github.gerardoibarra.Tine.svg ~/.local/share/icons/hicolor/scalable/apps/io.github.gerardoibarra.Tine.svg
+```
+
+### Opción B — Flatpak (entorno GNOME 47 aislado)
+
+```bash
+# 1. Clonar el repositorio
+git clone https://github.com/GerardoIbarra/Tine.git
+cd Tine
+
+# 2. Instalar Flatpak (si aún no lo tienes)
+sudo apt-get update && sudo apt-get install -y flatpak flatpak-builder
+
+# 3. Descargar runtime GNOME 47 + SDK de Rust (solo la primera vez)
+make flatpak-deps
+
+# 4. Compilar e instalar en tu usuario
+make flatpak-build
+
+# 5. Ejecutar (o abrirlo desde tu menú de aplicaciones)
+make flatpak-run
+```
+
+### Otros sistemas Linux (Fedora / Ubuntu / Debian 13+)
 
 ```bash
 # Toolchain de Rust
 rustup update stable
 
-# Dependencias del sistema (ejemplo Fedora)
+# Fedora
 sudo dnf install gtk4-devel libadwaita-devel gtksourceview5-devel blueprint-compiler
 
-# Dependencias del sistema (ejemplo Ubuntu/Debian 13+)
+# Ubuntu / Debian 13+
 sudo apt install build-essential pkg-config libssl-dev libgtk-4-dev libadwaita-1-dev libgtksourceview-5-dev blueprint-compiler
+
+# Ejecutar y correr tests
+cargo test -p tine-core
+cargo run -p tine-app
 ```
 
-> **¿Usas Debian 12 (Bookworm) o Flatpak?** Sigue la guía paso a paso en [`docs/DEV_DEBIAN12.md`](docs/DEV_DEBIAN12.md) (incluye `scripts/setup-debian12.sh` y el manifiesto Flatpak en `build-aux/flatpak/io.github.gerardoibarra.Tine.Devel.yml`).
+> Más detalles y reglas de compatibilidad en [`docs/DEV_DEBIAN12.md`](docs/DEV_DEBIAN12.md).
+
+### Publicar una nueva versión (GitHub Releases + auto-updater)
+
+Sube `version` en el `Cargo.toml` raíz, haz commit y crea un tag `v*`:
 
 ```bash
-# Ejecutar en modo desarrollo
-cargo run -p tine-app
-
-# Correr tests del core (sin necesidad de entorno gráfico)
-cargo test -p tine-core
+git tag v0.1.0
+git push origin v0.1.0
 ```
+
+GitHub Actions (`.github/workflows/release.yml`) compilará automáticamente el `.deb`, el binario `tine-app-linux-x86_64.tar.gz` y `SHA256SUMS` en GitHub Releases, y la app avisará a los usuarios que hay una nueva versión disponible.
