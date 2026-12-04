@@ -8,6 +8,7 @@ use crate::model::{CommitSummary, RefInfo, RefKind, RepoSnapshot, RepoSummary};
 pub const DEFAULT_COMMIT_LIMIT: usize = 500;
 
 /// Fast, read-only repository access backed by `gix` (gitoxide).
+#[derive(Debug)]
 pub struct GitReader {
     repo: gix::Repository,
 }
