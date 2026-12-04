@@ -1,4 +1,4 @@
-use std::cell::{OnceCell, RefCell};
+use std::cell::{Cell, OnceCell, RefCell};
 use std::collections::HashMap;
 use std::path::PathBuf;
 use std::rc::Rc;
@@ -12,8 +12,9 @@ use gtk4::prelude::*;
 use gtk4::subclass::prelude::*;
 use libadwaita as adw;
 use tine_core::{
-    compute_graph_layout, AppState, CommitDetail, CommitSummary, FileChangeStatus, GraphRowLayout,
-    RefInfo, RefKind, RepoHandle, RepoSnapshot,
+    compute_graph_layout, parse_side_by_side_diff, AppState, CommitDetail, CommitSummary,
+    DiffLineKind, DiffSideLine, FileChangeStatus, GraphRowLayout, RefInfo, RefKind, RepoHandle,
+    RepoSnapshot,
 };
 
 use crate::graph_cell::GraphCell;
@@ -61,6 +62,22 @@ mod imp {
         #[template_child]
         pub changed_files_list: TemplateChild<gtk4::ListBox>,
         #[template_child]
+        pub inspector_stack: TemplateChild<gtk4::Stack>,
+        #[template_child]
+        pub diff_mode_box: TemplateChild<gtk4::Box>,
+        #[template_child]
+        pub diff_split_button: TemplateChild<gtk4::ToggleButton>,
+        #[template_child]
+        pub diff_mode_stack: TemplateChild<gtk4::Stack>,
+        #[template_child]
+        pub diff_left_scroll: TemplateChild<gtk4::ScrolledWindow>,
+        #[template_child]
+        pub diff_left_view: TemplateChild<gtk4::TextView>,
+        #[template_child]
+        pub diff_right_scroll: TemplateChild<gtk4::ScrolledWindow>,
+        #[template_child]
+        pub diff_right_view: TemplateChild<gtk4::TextView>,
+        #[template_child]
         pub diff_text_view: TemplateChild<gtk4::TextView>,
 
         pub repo_handle: OnceCell<RepoHandle>,
@@ -94,7 +111,7 @@ mod imp {
         fn constructed(&self) {
             self.parent_constructed();
             let obj = self.obj();
-            obj.setup_diff_tags();
+            obj.setup_diff_views();
             obj.setup_commits_list();
             obj.setup_ref_filter();
         }
@@ -213,12 +230,20 @@ impl TineRepoView {
             imp.changed_files_list.append(&row);
         }
 
-        let buffer = imp.diff_text_view.buffer();
-        buffer.set_text("");
+        let unified_buf = imp.diff_text_view.buffer();
+        let left_buf = imp.diff_left_view.buffer();
+        let right_buf = imp.diff_right_view.buffer();
+        unified_buf.set_text("");
+        left_buf.set_text("");
+        right_buf.set_text("");
+
         if detail.diff.trim().is_empty() {
-            buffer.set_text("(Sin diferencias textuales para este commit)");
+            let empty_msg = "(Sin diferencias textuales para este commit)";
+            unified_buf.set_text(empty_msg);
+            left_buf.set_text(empty_msg);
+            right_buf.set_text("");
         } else {
-            let mut end_iter = buffer.end_iter();
+            let mut end_iter = unified_buf.end_iter();
             for line in detail.diff.split_inclusive('\n') {
                 let tag_name = if line.starts_with("diff --git")
                     || line.starts_with("index ")
@@ -237,10 +262,18 @@ impl TineRepoView {
                 };
 
                 if let Some(tag) = tag_name {
-                    buffer.insert_with_tags_by_name(&mut end_iter, line, &[tag]);
+                    unified_buf.insert_with_tags_by_name(&mut end_iter, line, &[tag]);
                 } else {
-                    buffer.insert(&mut end_iter, line);
+                    unified_buf.insert(&mut end_iter, line);
                 }
+            }
+
+            let rows = parse_side_by_side_diff(&detail.diff);
+            let mut left_iter = left_buf.end_iter();
+            let mut right_iter = right_buf.end_iter();
+            for row in &rows {
+                append_side_line(&left_buf, &mut left_iter, &row.left);
+                append_side_line(&right_buf, &mut right_iter, &row.right);
             }
         }
     }
@@ -262,35 +295,59 @@ impl TineRepoView {
         });
     }
 
-    fn setup_diff_tags(&self) {
-        let buffer = self.imp().diff_text_view.buffer();
-        let tag_table = buffer.tag_table();
+    fn setup_diff_views(&self) {
+        let imp = self.imp();
+        install_diff_tags(&imp.diff_text_view.buffer());
+        install_diff_tags(&imp.diff_left_view.buffer());
+        install_diff_tags(&imp.diff_right_view.buffer());
 
-        let add_tag = gtk4::TextTag::builder()
-            .name("diff-add")
-            .foreground("#57e389")
-            .paragraph_background_rgba(&gdk::RGBA::new(0.18, 0.76, 0.49, 0.14))
-            .build();
-        let del_tag = gtk4::TextTag::builder()
-            .name("diff-del")
-            .foreground("#ff7b63")
-            .paragraph_background_rgba(&gdk::RGBA::new(0.88, 0.11, 0.14, 0.14))
-            .build();
-        let hunk_tag = gtk4::TextTag::builder()
-            .name("diff-hunk")
-            .foreground("#62a0ea")
-            .paragraph_background_rgba(&gdk::RGBA::new(0.21, 0.52, 0.89, 0.12))
-            .build();
-        let header_tag = gtk4::TextTag::builder()
-            .name("diff-header")
-            .foreground("#c061cb")
-            .weight(pango::Weight::Bold.into_glib())
-            .build();
+        // Synchronize vertical scrolling between left and right split-diff panes.
+        let syncing = Rc::new(Cell::new(false));
+        let left_vadj = imp.diff_left_scroll.vadjustment();
+        let right_vadj = imp.diff_right_scroll.vadjustment();
 
-        tag_table.add(&add_tag);
-        tag_table.add(&del_tag);
-        tag_table.add(&hunk_tag);
-        tag_table.add(&header_tag);
+        {
+            let right_vadj = right_vadj.clone();
+            let syncing = Rc::clone(&syncing);
+            left_vadj.connect_value_changed(move |adj| {
+                if syncing.get() {
+                    return;
+                }
+                syncing.set(true);
+                right_vadj.set_value(adj.value());
+                syncing.set(false);
+            });
+        }
+        {
+            let left_vadj = left_vadj.clone();
+            let syncing = Rc::clone(&syncing);
+            right_vadj.connect_value_changed(move |adj| {
+                if syncing.get() {
+                    return;
+                }
+                syncing.set(true);
+                left_vadj.set_value(adj.value());
+                syncing.set(false);
+            });
+        }
+
+        // Show Paralelo/Unificado toggle only when on the Changes tab.
+        let view_weak = self.downgrade();
+        imp.inspector_stack
+            .connect_visible_child_name_notify(move |stack| {
+                if let Some(view) = view_weak.upgrade() {
+                    let is_changes = stack.visible_child_name().as_deref() == Some("changes");
+                    view.imp().diff_mode_box.set_visible(is_changes);
+                }
+            });
+
+        let view_weak = self.downgrade();
+        imp.diff_split_button.connect_toggled(move |btn| {
+            if let Some(view) = view_weak.upgrade() {
+                let page = if btn.is_active() { "split" } else { "unified" };
+                view.imp().diff_mode_stack.set_visible_child_name(page);
+            }
+        });
     }
 
     fn setup_commits_list(&self) {
@@ -549,9 +606,10 @@ impl TineRepoView {
         imp.detail_body_label.set_label(&commit.body);
 
         clear_list_box(&imp.changed_files_list);
-        imp.diff_text_view
-            .buffer()
-            .set_text("Cargando cambios del commit…");
+        let loading_msg = "Cargando cambios del commit…";
+        imp.diff_text_view.buffer().set_text(loading_msg);
+        imp.diff_left_view.buffer().set_text(loading_msg);
+        imp.diff_right_view.buffer().set_text("");
 
         let root_path = self.root_path();
         if let Some(handle) = imp.repo_handle.get() {
@@ -563,6 +621,72 @@ impl TineRepoView {
 pub fn clear_list_box(list: &gtk4::ListBox) {
     while let Some(child) = list.first_child() {
         list.remove(&child);
+    }
+}
+
+fn install_diff_tags(buffer: &gtk4::TextBuffer) {
+    let tag_table = buffer.tag_table();
+
+    let add_tag = gtk4::TextTag::builder()
+        .name("diff-add")
+        .foreground("#57e389")
+        .paragraph_background_rgba(&gdk::RGBA::new(0.18, 0.76, 0.49, 0.14))
+        .build();
+    let del_tag = gtk4::TextTag::builder()
+        .name("diff-del")
+        .foreground("#ff7b63")
+        .paragraph_background_rgba(&gdk::RGBA::new(0.88, 0.11, 0.14, 0.14))
+        .build();
+    let empty_tag = gtk4::TextTag::builder()
+        .name("diff-empty")
+        .paragraph_background_rgba(&gdk::RGBA::new(0.5, 0.5, 0.5, 0.08))
+        .build();
+    let hunk_tag = gtk4::TextTag::builder()
+        .name("diff-hunk")
+        .foreground("#62a0ea")
+        .paragraph_background_rgba(&gdk::RGBA::new(0.21, 0.52, 0.89, 0.12))
+        .build();
+    let header_tag = gtk4::TextTag::builder()
+        .name("diff-header")
+        .foreground("#c061cb")
+        .weight(pango::Weight::Bold.into_glib())
+        .build();
+    let lineno_tag = gtk4::TextTag::builder()
+        .name("diff-lineno")
+        .foreground_rgba(&gdk::RGBA::new(0.6, 0.6, 0.65, 0.7))
+        .build();
+
+    tag_table.add(&add_tag);
+    tag_table.add(&del_tag);
+    tag_table.add(&empty_tag);
+    tag_table.add(&hunk_tag);
+    tag_table.add(&header_tag);
+    tag_table.add(&lineno_tag);
+}
+
+fn append_side_line(buffer: &gtk4::TextBuffer, iter: &mut gtk4::TextIter, side: &DiffSideLine) {
+    let line_tag = match side.kind {
+        DiffLineKind::Added => Some("diff-add"),
+        DiffLineKind::Deleted => Some("diff-del"),
+        DiffLineKind::Empty => Some("diff-empty"),
+        DiffLineKind::Hunk => Some("diff-hunk"),
+        DiffLineKind::Header => Some("diff-header"),
+        DiffLineKind::Context => None,
+    };
+
+    let prefix = match side.line_no {
+        Some(no) => format!("{no:>4} │ "),
+        None => "     │ ".to_string(),
+    };
+
+    if let Some(tag) = line_tag {
+        buffer.insert_with_tags_by_name(iter, &prefix, &["diff-lineno", tag]);
+        buffer.insert_with_tags_by_name(iter, &side.text, &[tag]);
+        buffer.insert_with_tags_by_name(iter, "\n", &[tag]);
+    } else {
+        buffer.insert_with_tags_by_name(iter, &prefix, &["diff-lineno"]);
+        buffer.insert(iter, &side.text);
+        buffer.insert(iter, "\n");
     }
 }
 

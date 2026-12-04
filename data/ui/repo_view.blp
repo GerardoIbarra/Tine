@@ -108,6 +108,26 @@ template $TineRepoView : Gtk.Box {
           Gtk.StackSwitcher inspector_switcher {
             stack: inspector_stack;
           }
+
+          Gtk.Box {
+            hexpand: true;
+          }
+
+          Gtk.Box diff_mode_box {
+            orientation: horizontal;
+            visible: false;
+            styles ["linked"]
+
+            Gtk.ToggleButton diff_split_button {
+              label: "Paralelo";
+              active: true;
+            }
+
+            Gtk.ToggleButton diff_unified_button {
+              label: "Unificado";
+              group: diff_split_button;
+            }
+          }
         }
 
         Gtk.Separator {}
@@ -201,19 +221,71 @@ template $TineRepoView : Gtk.Box {
           Gtk.StackPage {
             name: "changes";
             title: "Changes";
-            child: Gtk.ScrolledWindow {
+            child: Gtk.Stack diff_mode_stack {
               vexpand: true;
               hexpand: true;
 
-              child: Gtk.TextView diff_text_view {
-                editable: false;
-                monospace: true;
-                left-margin: 12;
-                right-margin: 12;
-                top-margin: 10;
-                bottom-margin: 10;
-                styles ["diff-view"]
-              };
+              Gtk.StackPage {
+                name: "split";
+                child: Gtk.Box {
+                  orientation: horizontal;
+                  homogeneous: true;
+                  vexpand: true;
+                  hexpand: true;
+
+                  Gtk.ScrolledWindow diff_left_scroll {
+                    vexpand: true;
+                    hexpand: true;
+                    styles ["diff-pane-left"]
+
+                    child: Gtk.TextView diff_left_view {
+                      editable: false;
+                      monospace: true;
+                      wrap-mode: none;
+                      left-margin: 8;
+                      right-margin: 8;
+                      top-margin: 8;
+                      bottom-margin: 8;
+                      styles ["diff-view"]
+                    };
+                  }
+
+                  Gtk.ScrolledWindow diff_right_scroll {
+                    vexpand: true;
+                    hexpand: true;
+
+                    child: Gtk.TextView diff_right_view {
+                      editable: false;
+                      monospace: true;
+                      wrap-mode: none;
+                      left-margin: 8;
+                      right-margin: 8;
+                      top-margin: 8;
+                      bottom-margin: 8;
+                      styles ["diff-view"]
+                    };
+                  }
+                };
+              }
+
+              Gtk.StackPage {
+                name: "unified";
+                child: Gtk.ScrolledWindow {
+                  vexpand: true;
+                  hexpand: true;
+
+                  child: Gtk.TextView diff_text_view {
+                    editable: false;
+                    monospace: true;
+                    wrap-mode: none;
+                    left-margin: 12;
+                    right-margin: 12;
+                    top-margin: 10;
+                    bottom-margin: 10;
+                    styles ["diff-view"]
+                  };
+                };
+              }
             };
           }
         }
