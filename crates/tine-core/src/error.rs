@@ -18,6 +18,9 @@ pub enum CoreError {
     #[error("error ejecutando git CLI: {0}")]
     GitCli(String),
 
+    #[error("error guardando estado de la aplicación: {0}")]
+    State(String),
+
     #[error("error de E/S: {0}")]
     Io(#[from] std::io::Error),
 }

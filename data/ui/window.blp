@@ -22,6 +22,14 @@ template $TineWindow : Adw.ApplicationWindow {
           title: "Tine";
           subtitle: "Sin repositorio abierto";
         };
+
+        [end]
+        Gtk.Button refresh_button {
+          icon-name: "view-refresh-symbolic";
+          tooltip-text: "Recargar repositorio (Ctrl+R)";
+          action-name: "win.refresh";
+          sensitive: false;
+        }
       }
 
       Gtk.Stack main_stack {
@@ -36,11 +44,37 @@ template $TineWindow : Adw.ApplicationWindow {
             title: "Abre un repositorio Git";
             description: "Selecciona una carpeta local con un repositorio Git para comenzar.";
 
-            child: Gtk.Button {
-              label: "Abrir repositorio…";
-              halign: center;
-              action-name: "win.open-repo";
-              styles ["suggested-action", "pill"]
+            child: Adw.Clamp {
+              maximum-size: 480;
+
+              child: Gtk.Box {
+                orientation: vertical;
+                spacing: 24;
+
+                Gtk.Button {
+                  label: "Abrir repositorio…";
+                  halign: center;
+                  action-name: "win.open-repo";
+                  styles ["suggested-action", "pill"]
+                }
+
+                Gtk.Box recent_repos_box {
+                  orientation: vertical;
+                  spacing: 8;
+                  visible: false;
+
+                  Gtk.Label {
+                    label: "Repositorios recientes";
+                    xalign: 0;
+                    styles ["heading"]
+                  }
+
+                  Gtk.ListBox recent_repos_list {
+                    selection-mode: none;
+                    styles ["boxed-list"]
+                  }
+                }
+              };
             };
           };
         }

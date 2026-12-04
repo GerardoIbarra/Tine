@@ -1,4 +1,4 @@
-use std::cell::RefCell;
+use std::cell::{OnceCell, RefCell};
 use std::path::PathBuf;
 
 use gtk4::gio;
@@ -8,7 +8,7 @@ use gtk4::subclass::prelude::*;
 use libadwaita as adw;
 use libadwaita::prelude::*;
 use libadwaita::subclass::prelude::*;
-use tine_core::{GitReader, RepoSummary};
+use tine_core::{AppState, RepoEvent, RepoHandle, RepoService, RepoSummary};
 
 mod imp {
     use super::*;
@@ -21,11 +21,20 @@ mod imp {
         #[template_child]
         pub window_title: TemplateChild<adw::WindowTitle>,
         #[template_child]
+        pub refresh_button: TemplateChild<gtk4::Button>,
+        #[template_child]
         pub main_stack: TemplateChild<gtk4::Stack>,
+        #[template_child]
+        pub recent_repos_box: TemplateChild<gtk4::Box>,
+        #[template_child]
+        pub recent_repos_list: TemplateChild<gtk4::ListBox>,
         #[template_child]
         pub repo_branch_label: TemplateChild<gtk4::Label>,
         #[template_child]
         pub repo_placeholder: TemplateChild<adw::StatusPage>,
+
+        pub repo_handle: OnceCell<RepoHandle>,
+        pub app_state: RefCell<AppState>,
 
         #[allow(deprecated)]
         pub file_chooser: RefCell<Option<gtk4::FileChooserNative>>,
@@ -49,12 +58,24 @@ mod imp {
     impl ObjectImpl for TineWindow {
         fn constructed(&self) {
             self.parent_constructed();
-            self.obj().setup_actions();
+            let obj = self.obj();
+            obj.setup_actions();
+            obj.setup_service();
+            obj.load_recent_repos();
         }
     }
 
     impl WidgetImpl for TineWindow {}
-    impl WindowImpl for TineWindow {}
+
+    impl WindowImpl for TineWindow {
+        fn close_request(&self) -> glib::Propagation {
+            if let Some(handle) = self.repo_handle.get() {
+                handle.shutdown();
+            }
+            self.parent_close_request()
+        }
+    }
+
     impl ApplicationWindowImpl for TineWindow {}
     impl AdwApplicationWindowImpl for TineWindow {}
 }
@@ -80,6 +101,74 @@ impl TineWindow {
             }
         });
         self.add_action(&open_action);
+
+        let refresh_action = gio::SimpleAction::new("refresh", None);
+        let win_weak = self.downgrade();
+        refresh_action.connect_activate(move |_, _| {
+            if let Some(win) = win_weak.upgrade() {
+                if let Some(handle) = win.imp().repo_handle.get() {
+                    handle.refresh();
+                }
+            }
+        });
+        self.add_action(&refresh_action);
+    }
+
+    fn setup_service(&self) {
+        let (handle, evt_rx) = RepoService::spawn();
+        let _ = self.imp().repo_handle.set(handle);
+
+        let win_weak = self.downgrade();
+        glib::spawn_future_local(async move {
+            while let Ok(event) = evt_rx.recv().await {
+                let Some(win) = win_weak.upgrade() else {
+                    break;
+                };
+                win.handle_repo_event(event);
+            }
+        });
+    }
+
+    fn load_recent_repos(&self) {
+        let state = AppState::load();
+        self.imp().app_state.replace(state);
+        self.rebuild_recent_repos_list();
+    }
+
+    fn rebuild_recent_repos_list(&self) {
+        let imp = self.imp();
+        let list = &imp.recent_repos_list;
+
+        while let Some(child) = list.first_child() {
+            list.remove(&child);
+        }
+
+        let recent_repos = imp.app_state.borrow().recent_repos.clone();
+        imp.recent_repos_box.set_visible(!recent_repos.is_empty());
+
+        for path in recent_repos {
+            let name = path
+                .file_name()
+                .and_then(|n| n.to_str())
+                .unwrap_or("Repositorio");
+            let subtitle = path.display().to_string();
+
+            let row = adw::ActionRow::builder()
+                .title(name)
+                .subtitle(&subtitle)
+                .activatable(true)
+                .build();
+            row.add_suffix(&gtk4::Image::from_icon_name("go-next-symbolic"));
+
+            let win_weak = self.downgrade();
+            row.connect_activated(move |_| {
+                if let Some(win) = win_weak.upgrade() {
+                    win.open_repository(path.clone());
+                }
+            });
+
+            list.append(&row);
+        }
     }
 
     /// Show a folder chooser compatible with both GTK 4.8 (Debian 12) and GTK 4.16+ (Flatpak).
@@ -112,33 +201,31 @@ impl TineWindow {
         self.imp().file_chooser.replace(Some(dialog));
     }
 
-    /// Open a Git repository off the GTK main thread and update the UI with its summary.
+    /// Dispatch opening a Git repository to the background `RepoService`.
     pub fn open_repository(&self, path: PathBuf) {
-        let win_weak = self.downgrade();
+        if let Some(handle) = self.imp().repo_handle.get() {
+            handle.open_repo(path);
+        }
+    }
 
-        glib::spawn_future_local(async move {
-            let result = gio::spawn_blocking(move || {
-                let reader = GitReader::open(&path)?;
-                reader.summary()
-            })
-            .await;
-
-            let Some(win) = win_weak.upgrade() else {
-                return;
-            };
-
-            match result {
-                Ok(Ok(summary)) => win.apply_repo_summary(&summary),
-                Ok(Err(err)) => {
-                    tracing::warn!(%err, "failed to open repository");
-                    win.show_toast(&err.to_string());
+    fn handle_repo_event(&self, event: RepoEvent) {
+        match event {
+            RepoEvent::RepoOpened(summary) => {
+                {
+                    let mut state = self.imp().app_state.borrow_mut();
+                    state.record_repo(summary.root_path.clone());
+                    if let Err(err) = state.save() {
+                        tracing::warn!(%err, "failed to persist AppState");
+                    }
                 }
-                Err(join_err) => {
-                    tracing::error!(?join_err, "background worker panicked");
-                    win.show_toast("Error interno al abrir el repositorio");
-                }
+                self.rebuild_recent_repos_list();
+                self.apply_repo_summary(&summary);
             }
-        });
+            RepoEvent::Error(msg) => {
+                tracing::warn!(%msg, "repo service reported an error");
+                self.show_toast(&msg);
+            }
+        }
     }
 
     fn apply_repo_summary(&self, summary: &RepoSummary) {
@@ -147,6 +234,7 @@ impl TineWindow {
 
         imp.window_title.set_title(&summary.name);
         imp.window_title.set_subtitle(&path_str);
+        imp.refresh_button.set_sensitive(true);
 
         let branch_text = match &summary.head_branch {
             Some(branch) => format!("HEAD: {branch}"),
