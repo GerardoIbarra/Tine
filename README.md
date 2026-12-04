@@ -138,9 +138,11 @@ rustup update stable
 # Dependencias del sistema (ejemplo Fedora)
 sudo dnf install gtk4-devel libadwaita-devel gtksourceview5-devel blueprint-compiler
 
-# Dependencias del sistema (ejemplo Ubuntu/Debian)
-sudo apt install libgtk-4-dev libadwaita-1-dev libgtksourceview-5-dev blueprint-compiler
+# Dependencias del sistema (ejemplo Ubuntu/Debian 13+)
+sudo apt install build-essential pkg-config libssl-dev libgtk-4-dev libadwaita-1-dev libgtksourceview-5-dev blueprint-compiler
 ```
+
+> **¿Usas Debian 12 (Bookworm) o Flatpak?** Sigue la guía paso a paso en [`docs/DEV_DEBIAN12.md`](docs/DEV_DEBIAN12.md) (incluye `scripts/setup-debian12.sh` y el manifiesto Flatpak en `build-aux/flatpak/io.github.gerardoibarra.Tine.Devel.yml`).
 
 ```bash
 # Ejecutar en modo desarrollo

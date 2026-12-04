@@ -1,0 +1,7 @@
+/target
+**/*.rs.bk
+.flatpak-builder/
+repo/
+build-dir/
+*.flatpak
+.DS_Store

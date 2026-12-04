@@ -1,0 +1,23 @@
+use std::path::PathBuf;
+use thiserror::Error;
+
+pub type Result<T> = std::result::Result<T, CoreError>;
+
+#[derive(Debug, Error)]
+pub enum CoreError {
+    #[error("no se encontró un repositorio Git en '{path}': {source}")]
+    RepoDiscover {
+        path: PathBuf,
+        #[source]
+        source: Box<gix::discover::Error>,
+    },
+
+    #[error("no se pudo leer HEAD: {0}")]
+    HeadRead(String),
+
+    #[error("error ejecutando git CLI: {0}")]
+    GitCli(String),
+
+    #[error("error de E/S: {0}")]
+    Io(#[from] std::io::Error),
+}

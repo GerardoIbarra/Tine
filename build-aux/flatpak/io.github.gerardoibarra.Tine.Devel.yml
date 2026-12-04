@@ -1,0 +1,47 @@
+id: io.github.gerardoibarra.Tine.Devel
+runtime: org.gnome.Platform
+runtime-version: '47'
+sdk: org.gnome.Sdk
+sdk-extensions:
+  - org.freedesktop.Sdk.Extension.rust-stable
+command: tine-app
+
+finish-args:
+  - --share=ipc
+  - --share=network
+  - --socket=fallback-x11
+  - --socket=wayland
+  - --socket=ssh-auth
+  - --device=dri
+  - --filesystem=home
+  - --talk-name=org.freedesktop.secrets
+
+build-options:
+  append-path: /usr/lib/sdk/rust-stable/bin
+  env:
+    CARGO_HOME: /run/build/tine/cargo
+  build-args:
+    # Dev manifest: allows cargo to fetch crates from crates.io.
+    # For Flathub/release builds, switch to flatpak-cargo-generator offline sources.
+    - --share=network
+
+modules:
+  - name: blueprint-compiler
+    buildsystem: meson
+    cleanup:
+      - '*'
+    sources:
+      - type: git
+        url: https://gitlab.gnome.org/jwestman/blueprint-compiler.git
+        tag: v0.14.0
+
+  - name: tine
+    buildsystem: simple
+    build-commands:
+      - cargo build --release -p tine-app
+      - install -Dm755 target/release/tine-app /app/bin/tine-app
+      - install -Dm644 data/io.github.gerardoibarra.Tine.desktop.in /app/share/applications/io.github.gerardoibarra.Tine.Devel.desktop
+      - install -Dm644 data/icons/hicolor/scalable/apps/io.github.gerardoibarra.Tine.svg /app/share/icons/hicolor/scalable/apps/io.github.gerardoibarra.Tine.svg
+    sources:
+      - type: dir
+        path: ../..

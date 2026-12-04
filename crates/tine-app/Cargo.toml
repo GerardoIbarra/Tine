@@ -1,0 +1,13 @@
+[package]
+name = "tine-app"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[[bin]]
+name = "tine-app"
+path = "src/main.rs"
+
+[dependencies]
+tine-ui.workspace = true
+tracing-subscriber.workspace = true

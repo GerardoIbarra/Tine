@@ -1,0 +1,87 @@
+using Gtk 4.0;
+using Adw 1;
+
+template $TineWindow : Adw.ApplicationWindow {
+  default-width: 1100;
+  default-height: 720;
+  title: "Tine";
+
+  content: Adw.ToastOverlay toast_overlay {
+    child: Gtk.Box {
+      orientation: vertical;
+
+      Adw.HeaderBar header_bar {
+        [start]
+        Gtk.Button open_repo_button {
+          icon-name: "folder-open-symbolic";
+          tooltip-text: "Abrir repositorio local (Ctrl+O)";
+          action-name: "win.open-repo";
+        }
+
+        title-widget: Adw.WindowTitle window_title {
+          title: "Tine";
+          subtitle: "Sin repositorio abierto";
+        };
+      }
+
+      Gtk.Stack main_stack {
+        vexpand: true;
+        hexpand: true;
+        transition-type: crossfade;
+
+        Gtk.StackPage {
+          name: "welcome";
+          child: Adw.StatusPage welcome_page {
+            icon-name: "folder-open-symbolic";
+            title: "Abre un repositorio Git";
+            description: "Selecciona una carpeta local con un repositorio Git para comenzar.";
+
+            child: Gtk.Button {
+              label: "Abrir repositorio…";
+              halign: center;
+              action-name: "win.open-repo";
+              styles ["suggested-action", "pill"]
+            };
+          };
+        }
+
+        Gtk.StackPage {
+          name: "repo";
+          child: Gtk.Paned content_paned {
+            position: 260;
+            shrink-start-child: false;
+            shrink-end-child: false;
+
+            start-child: Gtk.Box sidebar_box {
+              orientation: vertical;
+              spacing: 8;
+              margin-top: 12;
+              margin-bottom: 12;
+              margin-start: 12;
+              margin-end: 12;
+
+              Gtk.Label {
+                label: "Repositorio";
+                xalign: 0;
+                styles ["heading"]
+              }
+
+              Gtk.Label repo_branch_label {
+                label: "HEAD: —";
+                xalign: 0;
+                wrap: true;
+                styles ["dim-label"]
+              }
+            };
+
+            end-child: Adw.StatusPage repo_placeholder {
+              icon-name: "view-list-symbolic";
+              title: "Repositorio abierto";
+              description: "Fase 1 agregará el historial de commits y visor de diffs en esta vista.";
+            };
+          };
+        }
+      }
+    };
+  };
+}

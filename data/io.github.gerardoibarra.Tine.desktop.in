@@ -1,0 +1,10 @@
+[Desktop Entry]
+Name=Tine
+Comment=Cliente Git nativo, rápido y minimalista para Linux
+Exec=tine-app %f
+Icon=io.github.gerardoibarra.Tine
+Terminal=false
+Type=Application
+Categories=Development;RevisionControl;GTK;
+Keywords=git;vcs;repository;diff;commit;
+StartupNotify=true

@@ -1,0 +1,30 @@
+[workspace]
+resolver = "2"
+members = [
+    "crates/tine-core",
+    "crates/tine-ui",
+    "crates/tine-app",
+]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2021"
+license = "GPL-3.0-or-later"
+repository = "https://github.com/GerardoIbarra/Tine"
+
+[workspace.dependencies]
+# Core
+gix = { version = "0.70", default-features = false, features = ["basic", "status"] }
+tokio = { version = "1", features = ["rt-multi-thread", "sync", "process", "macros"] }
+async-channel = "2"
+thiserror = "2"
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+
+# UI (pinned to Debian 12 Bookworm baselines: GTK 4.8 + Libadwaita 1.2)
+gtk4 = { version = "0.9", features = ["v4_8"] }
+libadwaita = { version = "0.7", features = ["v1_2"] }
+
+# Internal crates
+tine-core = { path = "crates/tine-core" }
+tine-ui = { path = "crates/tine-ui" }
