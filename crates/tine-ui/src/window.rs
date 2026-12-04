@@ -553,7 +553,8 @@ impl TineWindow {
             "Author: {} <{}>  |  Committer: {} <{}>",
             commit.author_name, commit.author_email, commit.committer_name, commit.committer_email
         ));
-        imp.detail_sha_label.set_label(&format!("SHA: {}", commit.id));
+        imp.detail_sha_label
+            .set_label(&format!("SHA: {}", commit.id));
 
         let parents_text = if commit.parent_ids.is_empty() {
             "Parents: (commit raíz)".to_string()
@@ -569,7 +570,9 @@ impl TineWindow {
         imp.detail_body_label.set_label(&commit.body);
 
         clear_list_box(&imp.changed_files_list);
-        imp.diff_text_view.buffer().set_text("Cargando cambios del commit…");
+        imp.diff_text_view
+            .buffer()
+            .set_text("Cargando cambios del commit…");
 
         if let Some(handle) = imp.repo_handle.get() {
             handle.load_commit_detail(commit.id);
@@ -629,7 +632,8 @@ impl TineWindow {
             return;
         }
 
-        imp.update_label.set_label(&format!("Nueva versión {} disponible", info.tag_name));
+        imp.update_label
+            .set_label(&format!("Nueva versión {} disponible", info.tag_name));
         let action_label = if info.can_self_update {
             "Actualizar ahora"
         } else {

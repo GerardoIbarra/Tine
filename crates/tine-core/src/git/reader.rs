@@ -117,7 +117,11 @@ impl GitReader {
             });
         }
 
-        refs.sort_by(|a, b| b.is_head.cmp(&a.is_head).then_with(|| a.name.cmp(&b.name)));
+        refs.sort_by(|a, b| {
+            b.is_head
+                .cmp(&a.is_head)
+                .then_with(|| a.name.cmp(&b.name))
+        });
 
         Ok(refs)
     }
