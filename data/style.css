@@ -82,6 +82,20 @@ listview.commits-list > row {
   border-right: 1px solid @borders;
 }
 
+.stats-card {
+  padding: 12px 14px;
+}
+
+.stats-progress trough {
+  min-height: 6px;
+  border-radius: 3px;
+}
+
+.stats-progress progress {
+  min-height: 6px;
+  border-radius: 3px;
+}
+
 .update-banner {
   background-color: alpha(@accent_bg_color, 0.16);
   border-bottom: 1px solid alpha(@accent_bg_color, 0.35);

@@ -12,12 +12,13 @@ use gtk4::prelude::*;
 use gtk4::subclass::prelude::*;
 use libadwaita as adw;
 use tine_core::{
-    compute_graph_layout, parse_side_by_side_diff, AppState, CommitDetail, CommitSummary,
-    DiffLineKind, DiffSideLine, FileChangeStatus, GraphRowLayout, RefInfo, RefKind, RepoHandle,
-    RepoSnapshot,
+    compute_graph_layout, compute_repo_stats, list_contributors, parse_side_by_side_diff, AppState,
+    CommitDetail, CommitSummary, DateRangePreset, DiffLineKind, DiffSideLine, FileChangeStatus,
+    GraphRowLayout, RefInfo, RefKind, RepoHandle, RepoSnapshot, StatsCommitEntry, StatsFilter,
 };
 
 use crate::graph_cell::GraphCell;
+use crate::stats_chart::StatsBarChart;
 
 pub type SharedAvatarCache = Rc<RefCell<HashMap<String, gdk::Texture>>>;
 
@@ -34,6 +35,12 @@ mod imp {
     #[derive(Default, gtk4::CompositeTemplate)]
     #[template(resource = "/io/github/gerardoibarra/Tine/ui/repo_view.ui")]
     pub struct TineRepoView {
+        #[template_child]
+        pub nav_history_button: TemplateChild<gtk4::ToggleButton>,
+        #[template_child]
+        pub nav_stats_button: TemplateChild<gtk4::ToggleButton>,
+        #[template_child]
+        pub main_view_stack: TemplateChild<gtk4::Stack>,
         #[template_child]
         pub commits_count_label: TemplateChild<gtk4::Label>,
         #[template_child]
@@ -80,9 +87,45 @@ mod imp {
         #[template_child]
         pub diff_text_view: TemplateChild<gtk4::TextView>,
 
+        #[template_child]
+        pub stats_date_dropdown: TemplateChild<gtk4::DropDown>,
+        #[template_child]
+        pub stats_custom_dates_box: TemplateChild<gtk4::Box>,
+        #[template_child]
+        pub stats_from_entry: TemplateChild<gtk4::Entry>,
+        #[template_child]
+        pub stats_to_entry: TemplateChild<gtk4::Entry>,
+        #[template_child]
+        pub stats_contributor_dropdown: TemplateChild<gtk4::DropDown>,
+        #[template_child]
+        pub stats_no_merges_check: TemplateChild<gtk4::CheckButton>,
+        #[template_child]
+        pub stats_no_bots_check: TemplateChild<gtk4::CheckButton>,
+        #[template_child]
+        pub stats_reset_button: TemplateChild<gtk4::Button>,
+        #[template_child]
+        pub stats_kpi_commits_label: TemplateChild<gtk4::Label>,
+        #[template_child]
+        pub stats_kpi_contributors_label: TemplateChild<gtk4::Label>,
+        #[template_child]
+        pub stats_kpi_days_label: TemplateChild<gtk4::Label>,
+        #[template_child]
+        pub stats_timeline_title_label: TemplateChild<gtk4::Label>,
+        #[template_child]
+        pub stats_timeline_host: TemplateChild<gtk4::Box>,
+        #[template_child]
+        pub stats_weekday_host: TemplateChild<gtk4::Box>,
+        #[template_child]
+        pub stats_hour_host: TemplateChild<gtk4::Box>,
+        #[template_child]
+        pub stats_contributors_list: TemplateChild<gtk4::ListBox>,
+
         pub repo_handle: OnceCell<RepoHandle>,
         pub avatar_textures: OnceCell<SharedAvatarCache>,
         pub commits_store: OnceCell<gio::ListStore>,
+        pub timeline_chart: OnceCell<StatsBarChart>,
+        pub weekday_chart: OnceCell<StatsBarChart>,
+        pub hour_chart: OnceCell<StatsBarChart>,
         pub root_path: RefCell<PathBuf>,
         pub repo_name: RefCell<String>,
         pub head_branch: RefCell<Option<String>>,
@@ -90,6 +133,10 @@ mod imp {
         pub selected_commit_id: RefCell<Option<String>>,
         pub selected_author_email: RefCell<Option<String>>,
         pub row_avatars: RefCell<Vec<glib::WeakRef<adw::Avatar>>>,
+        pub stats_entries: RefCell<Vec<StatsCommitEntry>>,
+        pub stats_loaded: Cell<bool>,
+        pub stats_contributor_emails: RefCell<Vec<Option<String>>>,
+        pub updating_stats_controls: Cell<bool>,
     }
 
     #[glib::object_subclass]
@@ -111,7 +158,9 @@ mod imp {
         fn constructed(&self) {
             self.parent_constructed();
             let obj = self.obj();
+            obj.setup_navigation();
             obj.setup_diff_views();
+            obj.setup_stats_view();
             obj.setup_commits_list();
             obj.setup_ref_filter();
         }
@@ -156,9 +205,39 @@ impl TineRepoView {
         let path = self.root_path();
         if !path.as_os_str().is_empty() {
             if let Some(handle) = self.imp().repo_handle.get() {
-                handle.refresh(path);
+                handle.refresh(path.clone());
+                if self.imp().stats_loaded.get() {
+                    handle.load_repo_stats(path);
+                }
             }
         }
+    }
+
+    pub fn apply_stats_entries(&self, entries: Vec<StatsCommitEntry>) {
+        let imp = self.imp();
+        imp.stats_loaded.set(true);
+
+        let all_contributors = list_contributors(&entries);
+        let mut labels: Vec<String> = Vec::with_capacity(all_contributors.len() + 1);
+        let mut emails: Vec<Option<String>> = Vec::with_capacity(all_contributors.len() + 1);
+        labels.push("Todos los contribuidores".to_string());
+        emails.push(None);
+        for c in &all_contributors {
+            labels.push(format!("{} ({})", c.name, c.commits));
+            emails.push(Some(c.email.clone()));
+        }
+
+        let label_refs: Vec<&str> = labels.iter().map(String::as_str).collect();
+        let model = gtk4::StringList::new(&label_refs);
+
+        imp.updating_stats_controls.set(true);
+        imp.stats_contributor_emails.replace(emails);
+        imp.stats_contributor_dropdown.set_model(Some(&model));
+        imp.stats_contributor_dropdown.set_selected(0);
+        imp.updating_stats_controls.set(false);
+
+        imp.stats_entries.replace(entries);
+        self.recompute_stats();
     }
 
     pub fn apply_snapshot(&self, snapshot: RepoSnapshot) {
@@ -293,6 +372,267 @@ impl TineRepoView {
             }
             true
         });
+    }
+
+    fn setup_navigation(&self) {
+        let imp = self.imp();
+        let view_weak = self.downgrade();
+        imp.nav_history_button.connect_toggled(move |btn| {
+            if !btn.is_active() {
+                return;
+            }
+            if let Some(view) = view_weak.upgrade() {
+                view.imp().main_view_stack.set_visible_child_name("history");
+            }
+        });
+
+        let view_weak = self.downgrade();
+        imp.nav_stats_button.connect_toggled(move |btn| {
+            if !btn.is_active() {
+                return;
+            }
+            if let Some(view) = view_weak.upgrade() {
+                view.imp().main_view_stack.set_visible_child_name("stats");
+                if !view.imp().stats_loaded.get() {
+                    let path = view.root_path();
+                    if !path.as_os_str().is_empty() {
+                        if let Some(handle) = view.imp().repo_handle.get() {
+                            handle.load_repo_stats(path);
+                        }
+                    }
+                }
+            }
+        });
+    }
+
+    fn setup_stats_view(&self) {
+        let imp = self.imp();
+
+        let timeline_chart = StatsBarChart::new();
+        timeline_chart.set_bar_color(0.28, 0.58, 0.96);
+        imp.stats_timeline_host.append(&timeline_chart);
+        let _ = imp.timeline_chart.set(timeline_chart);
+
+        let weekday_chart = StatsBarChart::new();
+        weekday_chart.set_bar_color(0.26, 0.76, 0.52);
+        imp.stats_weekday_host.append(&weekday_chart);
+        let _ = imp.weekday_chart.set(weekday_chart);
+
+        let hour_chart = StatsBarChart::new();
+        hour_chart.set_bar_color(0.68, 0.45, 0.94);
+        imp.stats_hour_host.append(&hour_chart);
+        let _ = imp.hour_chart.set(hour_chart);
+
+        let view_weak = self.downgrade();
+        imp.stats_date_dropdown.connect_selected_notify(move |dd| {
+            if let Some(view) = view_weak.upgrade() {
+                let is_custom = dd.selected() == 5;
+                view.imp().stats_custom_dates_box.set_visible(is_custom);
+                if !view.imp().updating_stats_controls.get() {
+                    view.recompute_stats();
+                }
+            }
+        });
+
+        let view_weak = self.downgrade();
+        imp.stats_from_entry.connect_changed(move |_| {
+            if let Some(view) = view_weak.upgrade() {
+                if !view.imp().updating_stats_controls.get() {
+                    view.recompute_stats();
+                }
+            }
+        });
+
+        let view_weak = self.downgrade();
+        imp.stats_to_entry.connect_changed(move |_| {
+            if let Some(view) = view_weak.upgrade() {
+                if !view.imp().updating_stats_controls.get() {
+                    view.recompute_stats();
+                }
+            }
+        });
+
+        let view_weak = self.downgrade();
+        imp.stats_contributor_dropdown
+            .connect_selected_notify(move |_| {
+                if let Some(view) = view_weak.upgrade() {
+                    if !view.imp().updating_stats_controls.get() {
+                        view.recompute_stats();
+                    }
+                }
+            });
+
+        let view_weak = self.downgrade();
+        imp.stats_no_merges_check.connect_toggled(move |_| {
+            if let Some(view) = view_weak.upgrade() {
+                if !view.imp().updating_stats_controls.get() {
+                    view.recompute_stats();
+                }
+            }
+        });
+
+        let view_weak = self.downgrade();
+        imp.stats_no_bots_check.connect_toggled(move |_| {
+            if let Some(view) = view_weak.upgrade() {
+                if !view.imp().updating_stats_controls.get() {
+                    view.recompute_stats();
+                }
+            }
+        });
+
+        let view_weak = self.downgrade();
+        imp.stats_reset_button.connect_clicked(move |_| {
+            if let Some(view) = view_weak.upgrade() {
+                let imp = view.imp();
+                imp.updating_stats_controls.set(true);
+                imp.stats_date_dropdown.set_selected(0);
+                imp.stats_custom_dates_box.set_visible(false);
+                imp.stats_from_entry.set_text("");
+                imp.stats_to_entry.set_text("");
+                imp.stats_contributor_dropdown.set_selected(0);
+                imp.stats_no_merges_check.set_active(false);
+                imp.stats_no_bots_check.set_active(false);
+                imp.updating_stats_controls.set(false);
+                view.recompute_stats();
+            }
+        });
+    }
+
+    fn current_stats_filter(&self) -> StatsFilter {
+        let imp = self.imp();
+        let preset = match imp.stats_date_dropdown.selected() {
+            1 => DateRangePreset::Last7Days,
+            2 => DateRangePreset::Last30Days,
+            3 => DateRangePreset::Last90Days,
+            4 => DateRangePreset::LastYear,
+            5 => DateRangePreset::Custom,
+            _ => DateRangePreset::AllTime,
+        };
+
+        let from_text = imp.stats_from_entry.text().trim().to_string();
+        let to_text = imp.stats_to_entry.text().trim().to_string();
+        let contributor_idx = imp.stats_contributor_dropdown.selected() as usize;
+        let contributor_email = imp
+            .stats_contributor_emails
+            .borrow()
+            .get(contributor_idx)
+            .cloned()
+            .flatten();
+
+        StatsFilter {
+            preset,
+            from_date: (!from_text.is_empty()).then_some(from_text),
+            to_date: (!to_text.is_empty()).then_some(to_text),
+            contributor_email,
+            exclude_merges: imp.stats_no_merges_check.is_active(),
+            exclude_bots: imp.stats_no_bots_check.is_active(),
+        }
+    }
+
+    fn recompute_stats(&self) {
+        let imp = self.imp();
+        let filter = self.current_stats_filter();
+        let now = AppState::now_unix() as i64;
+        let report = compute_repo_stats(&imp.stats_entries.borrow(), &filter, now);
+
+        imp.stats_kpi_commits_label
+            .set_label(&report.total_commits.to_string());
+        imp.stats_kpi_contributors_label
+            .set_label(&report.active_contributors.to_string());
+        imp.stats_kpi_days_label
+            .set_label(&report.active_days.to_string());
+
+        imp.stats_timeline_title_label
+            .set_label(&report.timeline_title);
+        if let Some(chart) = imp.timeline_chart.get() {
+            chart.set_buckets(report.timeline);
+        }
+        if let Some(chart) = imp.weekday_chart.get() {
+            chart.set_buckets(report.by_weekday);
+        }
+        if let Some(chart) = imp.hour_chart.get() {
+            chart.set_buckets(report.by_hour);
+        }
+
+        clear_list_box(&imp.stats_contributors_list);
+        for c in report.contributors.into_iter().take(50) {
+            let row_box = gtk4::Box::new(gtk4::Orientation::Horizontal, 10);
+            row_box.set_margin_top(8);
+            row_box.set_margin_bottom(8);
+            row_box.set_margin_start(12);
+            row_box.set_margin_end(12);
+
+            let avatar = adw::Avatar::new(28, Some(&c.name), true);
+            let custom_tex = imp
+                .avatar_textures
+                .get()
+                .and_then(|cache| cache.borrow().get(&c.email).cloned());
+            avatar.set_custom_image(custom_tex.as_ref());
+
+            let info_box = gtk4::Box::new(gtk4::Orientation::Vertical, 2);
+            info_box.set_hexpand(true);
+
+            let name_row = gtk4::Box::new(gtk4::Orientation::Horizontal, 8);
+            let name_label = gtk4::Label::builder()
+                .label(&c.name)
+                .xalign(0.0)
+                .hexpand(true)
+                .ellipsize(pango::EllipsizeMode::End)
+                .build();
+            name_label.add_css_class("heading");
+
+            let pct = f64::from(c.share_permille) / 10.0;
+            let count_label = gtk4::Label::builder()
+                .label(format!("{} commits ({pct:.1}%)", c.commits))
+                .xalign(1.0)
+                .build();
+            count_label.add_css_class("caption");
+            count_label.add_css_class("dim-label");
+
+            name_row.append(&name_label);
+            name_row.append(&count_label);
+
+            let progress = gtk4::ProgressBar::new();
+            progress.set_fraction(f64::from(c.share_permille) / 1000.0);
+            progress.add_css_class("stats-progress");
+
+            info_box.append(&name_row);
+            info_box.append(&progress);
+
+            row_box.append(&avatar);
+            row_box.append(&info_box);
+
+            let list_row = gtk4::ListBoxRow::new();
+            list_row.set_child(Some(&row_box));
+            list_row.set_activatable(true);
+
+            let email_target = c.email.clone();
+            let view_weak = self.downgrade();
+            let click = gtk4::GestureClick::new();
+            click.connect_released(move |_, _, _, _| {
+                let Some(view) = view_weak.upgrade() else {
+                    return;
+                };
+                let imp = view.imp();
+                let current_idx = imp.stats_contributor_dropdown.selected() as usize;
+                let target_idx = imp
+                    .stats_contributor_emails
+                    .borrow()
+                    .iter()
+                    .position(|opt| opt.as_deref() == Some(email_target.as_str()));
+
+                if let Some(idx) = target_idx {
+                    if current_idx == idx {
+                        imp.stats_contributor_dropdown.set_selected(0);
+                    } else {
+                        imp.stats_contributor_dropdown.set_selected(idx as u32);
+                    }
+                }
+            });
+            list_row.add_controller(click);
+
+            imp.stats_contributors_list.append(&list_row);
+        }
     }
 
     fn setup_diff_views(&self) {
@@ -601,9 +941,10 @@ impl TineRepoView {
             format!("Parents: {}", shorts.join(", "))
         };
         imp.detail_parents_label.set_label(&parents_text);
-        let has_body = !commit.body.trim().is_empty();
+        let body_trimmed = commit.body.trim();
+        let has_body = !body_trimmed.is_empty() && body_trimmed != commit.summary.trim();
         imp.detail_body_label.set_visible(has_body);
-        imp.detail_body_label.set_label(&commit.body);
+        imp.detail_body_label.set_label(body_trimmed);
 
         clear_list_box(&imp.changed_files_list);
         let loading_msg = "Cargando cambios del commit…";

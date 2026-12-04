@@ -380,6 +380,11 @@ impl TineWindow {
             RepoEvent::CommitDetailLoaded { repo_path, detail } => {
                 self.apply_commit_detail(&repo_path, detail);
             }
+            RepoEvent::RepoStatsLoaded { repo_path, entries } => {
+                if let Some((_, view)) = self.find_tab_by_path(&repo_path) {
+                    view.apply_stats_entries(entries);
+                }
+            }
             RepoEvent::AvatarLoaded { email, bytes } => {
                 self.apply_avatar_loaded(email, bytes);
             }

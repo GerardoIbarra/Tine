@@ -1,0 +1,483 @@
+//! Repository statistics engine (date range, contributor, merge, and bot filters).
+
+use std::collections::{BTreeMap, HashMap, HashSet};
+
+/// Lightweight commit metadata loaded across the full repository history for statistics.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct StatsCommitEntry {
+    pub id: String,
+    pub author_name: String,
+    pub author_email: String,
+    pub timestamp: i64,
+    pub is_merge: bool,
+}
+
+/// Quick date-range presets for the statistics filter bar.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DateRangePreset {
+    AllTime,
+    Last7Days,
+    Last30Days,
+    Last90Days,
+    LastYear,
+    Custom,
+}
+
+/// Active filter criteria for computing repository statistics.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct StatsFilter {
+    pub preset: DateRangePreset,
+    /// Optional inclusive start date (`YYYY-MM-DD`) used when `preset == DateRangePreset::Custom`.
+    pub from_date: Option<String>,
+    /// Optional inclusive end date (`YYYY-MM-DD`) used when `preset == DateRangePreset::Custom`.
+    pub to_date: Option<String>,
+    /// Optional normalized (lowercased) author email filter.
+    pub contributor_email: Option<String>,
+    /// Exclude merge commits (`parent_count > 1`).
+    pub exclude_merges: bool,
+    /// Exclude common CI/dependency bots.
+    pub exclude_bots: bool,
+}
+
+impl Default for StatsFilter {
+    fn default() -> Self {
+        Self {
+            preset: DateRangePreset::AllTime,
+            from_date: None,
+            to_date: None,
+            contributor_email: None,
+            exclude_merges: false,
+            exclude_bots: false,
+        }
+    }
+}
+
+/// A single bar in a chart (label + count).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ChartBucket {
+    pub label: String,
+    pub count: usize,
+}
+
+/// Aggregated stats for a single contributor.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ContributorStat {
+    pub name: String,
+    pub email: String,
+    pub commits: usize,
+    pub share_permille: u32,
+}
+
+/// Complete computed statistics report for the UI dashboard.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RepoStatsReport {
+    pub total_commits: usize,
+    pub active_contributors: usize,
+    pub active_days: usize,
+    pub timeline_title: String,
+    pub timeline: Vec<ChartBucket>,
+    pub by_weekday: Vec<ChartBucket>,
+    pub by_hour: Vec<ChartBucket>,
+    pub contributors: Vec<ContributorStat>,
+}
+
+/// Parse `git log --format=%H%x1f%an%x1f%ae%x1f%at%x1f%P` output into `StatsCommitEntry` rows.
+pub fn parse_stats_log(stdout: &str) -> Vec<StatsCommitEntry> {
+    let mut out = Vec::new();
+    for line in stdout.lines() {
+        let mut parts = line.split('\x1f');
+        let Some(id) = parts.next().filter(|s| !s.is_empty()) else {
+            continue;
+        };
+        let author_name = parts.next().unwrap_or("Unknown").trim().to_string();
+        let author_email = parts.next().unwrap_or("").trim().to_lowercase();
+        let timestamp = parts
+            .next()
+            .and_then(|s| s.trim().parse::<i64>().ok())
+            .unwrap_or(0);
+        let parents = parts.next().unwrap_or("");
+        let is_merge = parents.split_whitespace().count() > 1;
+
+        out.push(StatsCommitEntry {
+            id: id.to_string(),
+            author_name,
+            author_email,
+            timestamp,
+            is_merge,
+        });
+    }
+    out
+}
+
+/// Return all unique contributors (sorted by total commits descending) for populating the filter dropdown.
+pub fn list_contributors(entries: &[StatsCommitEntry]) -> Vec<ContributorStat> {
+    let mut counts: HashMap<String, (String, usize)> = HashMap::new();
+    for entry in entries {
+        let key = contributor_key(entry);
+        let slot = counts
+            .entry(key)
+            .or_insert_with(|| (entry.author_name.clone(), 0));
+        slot.1 += 1;
+    }
+
+    let total = entries.len().max(1);
+    let mut list: Vec<ContributorStat> = counts
+        .into_iter()
+        .map(|(email, (name, commits))| ContributorStat {
+            name,
+            email,
+            commits,
+            share_permille: ((commits as u64 * 1000) / total as u64) as u32,
+        })
+        .collect();
+
+    list.sort_by(|a, b| b.commits.cmp(&a.commits).then_with(|| a.name.cmp(&b.name)));
+    list
+}
+
+/// Compute a `RepoStatsReport` applying all filters in `StatsFilter`.
+pub fn compute_repo_stats(
+    entries: &[StatsCommitEntry],
+    filter: &StatsFilter,
+    now_unix: i64,
+) -> RepoStatsReport {
+    let (min_ts, max_ts) = resolve_time_bounds(filter, now_unix);
+
+    let filtered: Vec<&StatsCommitEntry> = entries
+        .iter()
+        .filter(|e| {
+            if filter.exclude_merges && e.is_merge {
+                return false;
+            }
+            if filter.exclude_bots && is_bot_author(&e.author_name, &e.author_email) {
+                return false;
+            }
+            if let Some(min) = min_ts {
+                if e.timestamp < min {
+                    return false;
+                }
+            }
+            if let Some(max) = max_ts {
+                if e.timestamp > max {
+                    return false;
+                }
+            }
+            if let Some(ref target_email) = filter.contributor_email {
+                if !target_email.is_empty() && contributor_key(e) != *target_email {
+                    return false;
+                }
+            }
+            true
+        })
+        .collect();
+
+    let total_commits = filtered.len();
+    let mut active_day_set: HashSet<i64> = HashSet::new();
+    let mut weekday_counts = [0usize; 7]; // 0 = Lun .. 6 = Dom
+    let mut hour_counts = [0usize; 24];
+    let mut contrib_map: HashMap<String, (String, usize)> = HashMap::new();
+
+    let mut earliest_ts = i64::MAX;
+    let mut latest_ts = i64::MIN;
+
+    for entry in &filtered {
+        let day_index = entry.timestamp.div_euclid(86_400);
+        active_day_set.insert(day_index);
+
+        // 1970-01-01 was a Thursday (index 3 when Mon=0..Sun=6).
+        let weekday = (day_index + 3).rem_euclid(7) as usize;
+        weekday_counts[weekday] += 1;
+
+        let hour = (entry.timestamp.rem_euclid(86_400) / 3_600) as usize;
+        hour_counts[hour] += 1;
+
+        let key = contributor_key(entry);
+        let slot = contrib_map
+            .entry(key)
+            .or_insert_with(|| (entry.author_name.clone(), 0));
+        slot.1 += 1;
+
+        earliest_ts = earliest_ts.min(entry.timestamp);
+        latest_ts = latest_ts.max(entry.timestamp);
+    }
+
+    let mut contributors: Vec<ContributorStat> = contrib_map
+        .into_iter()
+        .map(|(email, (name, commits))| ContributorStat {
+            name,
+            email,
+            commits,
+            share_permille: if total_commits > 0 {
+                ((commits as u64 * 1000) / total_commits as u64) as u32
+            } else {
+                0
+            },
+        })
+        .collect();
+    contributors.sort_by(|a, b| b.commits.cmp(&a.commits).then_with(|| a.name.cmp(&b.name)));
+
+    let (timeline_title, timeline) = build_timeline(&filtered, earliest_ts, latest_ts);
+
+    let weekday_labels = ["Lun", "Mar", "Mié", "Jue", "Vie", "Sáb", "Dom"];
+    let by_weekday = weekday_labels
+        .iter()
+        .enumerate()
+        .map(|(idx, label)| ChartBucket {
+            label: (*label).to_string(),
+            count: weekday_counts[idx],
+        })
+        .collect();
+
+    let by_hour = (0..24)
+        .map(|h| ChartBucket {
+            label: format!("{h:02}h"),
+            count: hour_counts[h],
+        })
+        .collect();
+
+    RepoStatsReport {
+        total_commits,
+        active_contributors: contributors.len(),
+        active_days: active_day_set.len(),
+        timeline_title,
+        timeline,
+        by_weekday,
+        by_hour,
+        contributors,
+    }
+}
+
+/// Parse a `YYYY-MM-DD` string into Unix seconds (start of UTC day).
+pub fn parse_ymd_date(input: &str) -> Option<i64> {
+    let trimmed = input.trim();
+    let mut parts = trimmed.split('-');
+    let year = parts.next()?.parse::<i64>().ok()?;
+    let month = parts.next()?.parse::<u32>().ok()?;
+    let day = parts.next()?.parse::<u32>().ok()?;
+    if parts.next().is_some() || !(1..=12).contains(&month) || !(1..=31).contains(&day) {
+        return None;
+    }
+    let days = days_from_civil(year, month, day);
+    Some(days * 86_400)
+}
+
+fn resolve_time_bounds(filter: &StatsFilter, now_unix: i64) -> (Option<i64>, Option<i64>) {
+    match filter.preset {
+        DateRangePreset::AllTime => (None, None),
+        DateRangePreset::Last7Days => (Some(now_unix - 7 * 86_400), None),
+        DateRangePreset::Last30Days => (Some(now_unix - 30 * 86_400), None),
+        DateRangePreset::Last90Days => (Some(now_unix - 90 * 86_400), None),
+        DateRangePreset::LastYear => (Some(now_unix - 365 * 86_400), None),
+        DateRangePreset::Custom => {
+            let from = filter.from_date.as_deref().and_then(parse_ymd_date);
+            // Inclusive end-of-day (+86_399s).
+            let to = filter
+                .to_date
+                .as_deref()
+                .and_then(parse_ymd_date)
+                .map(|ts| ts + 86_399);
+            (from, to)
+        }
+    }
+}
+
+fn build_timeline(
+    filtered: &[&StatsCommitEntry],
+    earliest_ts: i64,
+    latest_ts: i64,
+) -> (String, Vec<ChartBucket>) {
+    if filtered.is_empty() {
+        return ("Commits en el tiempo".to_string(), Vec::new());
+    }
+
+    let span_days = ((latest_ts - earliest_ts).max(0)) / 86_400;
+    if span_days <= 60 {
+        let mut map: BTreeMap<i64, usize> = BTreeMap::new();
+        let start_day = earliest_ts.div_euclid(86_400);
+        let end_day = latest_ts.div_euclid(86_400);
+        for d in start_day..=end_day {
+            map.insert(d, 0);
+        }
+        for entry in filtered {
+            *map.entry(entry.timestamp.div_euclid(86_400)).or_insert(0) += 1;
+        }
+        let buckets = map
+            .into_iter()
+            .map(|(day, count)| {
+                let (_, m, d) = civil_from_days(day);
+                ChartBucket {
+                    label: format!("{d:02}/{m:02}"),
+                    count,
+                }
+            })
+            .collect();
+        ("Commits por día".to_string(), buckets)
+    } else if span_days <= 365 {
+        let mut map: BTreeMap<i64, usize> = BTreeMap::new();
+        let start_week = earliest_ts.div_euclid(86_400 * 7);
+        let end_week = latest_ts.div_euclid(86_400 * 7);
+        for w in start_week..=end_week {
+            map.insert(w, 0);
+        }
+        for entry in filtered {
+            *map.entry(entry.timestamp.div_euclid(86_400 * 7))
+                .or_insert(0) += 1;
+        }
+        let buckets = map
+            .into_iter()
+            .map(|(week, count)| {
+                let (_, m, d) = civil_from_days(week * 7);
+                ChartBucket {
+                    label: format!("{d:02}/{m:02}"),
+                    count,
+                }
+            })
+            .collect();
+        ("Commits por semana".to_string(), buckets)
+    } else {
+        let mut map: BTreeMap<(i64, u32), usize> = BTreeMap::new();
+        for entry in filtered {
+            let (y, m, _) = civil_from_days(entry.timestamp.div_euclid(86_400));
+            *map.entry((y, m)).or_insert(0) += 1;
+        }
+        let buckets = map
+            .into_iter()
+            .map(|((y, m), count)| ChartBucket {
+                label: format!("{m:02}/{:02}", y.rem_euclid(100)),
+                count,
+            })
+            .collect();
+        ("Commits por mes".to_string(), buckets)
+    }
+}
+
+fn contributor_key(entry: &StatsCommitEntry) -> String {
+    if !entry.author_email.is_empty() {
+        entry.author_email.clone()
+    } else {
+        entry.author_name.to_lowercase()
+    }
+}
+
+fn is_bot_author(name: &str, email: &str) -> bool {
+    let n = name.to_lowercase();
+    let e = email.to_lowercase();
+    n.contains("[bot]")
+        || e.contains("[bot]")
+        || n.contains("dependabot")
+        || e.contains("dependabot")
+        || n.contains("renovate")
+        || e.contains("renovate")
+        || n.contains("github-actions")
+        || e.contains("github-actions")
+}
+
+/// Howard Hinnant's civil-date algorithm: days since 1970-01-01.
+fn days_from_civil(year: i64, month: u32, day: u32) -> i64 {
+    let y = year - if month <= 2 { 1 } else { 0 };
+    let era = if y >= 0 { y } else { y - 399 } / 400;
+    let yoe = (y - era * 400) as u64;
+    let m = month as u64;
+    let d = day as u64;
+    let doy = (153 * (if m > 2 { m - 3 } else { m + 9 }) + 2) / 5 + d - 1;
+    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+    era * 146_097 + doe as i64 - 719_468
+}
+
+/// Inverse of `days_from_civil`: `(year, month, day)` from days since 1970-01-01.
+fn civil_from_days(days: i64) -> (i64, u32, u32) {
+    let z = days + 719_468;
+    let era = if z >= 0 { z } else { z - 146_096 } / 146_097;
+    let doe = (z - era * 146_097) as u64;
+    let yoe = (doe - doe / 1_460 + doe / 36_524 - doe / 146_096) / 365;
+    let y = yoe as i64 + era * 400;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let d = doy - (153 * mp + 2) / 5 + 1;
+    let m = if mp < 10 { mp + 3 } else { mp - 9 };
+    let year = y + if m <= 2 { 1 } else { 0 };
+    (year, m as u32, d as u32)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn sample_entries() -> Vec<StatsCommitEntry> {
+        vec![
+            StatsCommitEntry {
+                id: "1".into(),
+                author_name: "Alice".into(),
+                author_email: "alice@example.com".into(),
+                timestamp: parse_ymd_date("2026-11-01").unwrap() + 36_000,
+                is_merge: false,
+            },
+            StatsCommitEntry {
+                id: "2".into(),
+                author_name: "Bob".into(),
+                author_email: "bob@example.com".into(),
+                timestamp: parse_ymd_date("2026-11-20").unwrap() + 43_200,
+                is_merge: false,
+            },
+            StatsCommitEntry {
+                id: "3".into(),
+                author_name: "Alice".into(),
+                author_email: "alice@example.com".into(),
+                timestamp: parse_ymd_date("2026-12-01").unwrap() + 50_400,
+                is_merge: true,
+            },
+            StatsCommitEntry {
+                id: "4".into(),
+                author_name: "dependabot[bot]".into(),
+                author_email: "49699333+dependabot[bot]@users.noreply.github.com".into(),
+                timestamp: parse_ymd_date("2026-12-02").unwrap() + 3_600,
+                is_merge: false,
+            },
+        ]
+    }
+
+    #[test]
+    fn filters_by_custom_date_range_and_contributor() {
+        let entries = sample_entries();
+        let now = parse_ymd_date("2026-12-04").unwrap();
+
+        let filter = StatsFilter {
+            preset: DateRangePreset::Custom,
+            from_date: Some("2026-11-15".into()),
+            to_date: Some("2026-12-01".into()),
+            contributor_email: Some("alice@example.com".into()),
+            exclude_merges: false,
+            exclude_bots: false,
+        };
+
+        let report = compute_repo_stats(&entries, &filter, now);
+        assert_eq!(report.total_commits, 1);
+        assert_eq!(report.active_contributors, 1);
+        assert_eq!(report.contributors[0].name, "Alice");
+    }
+
+    #[test]
+    fn excludes_merges_and_bots() {
+        let entries = sample_entries();
+        let now = parse_ymd_date("2026-12-04").unwrap();
+
+        let filter = StatsFilter {
+            exclude_merges: true,
+            exclude_bots: true,
+            ..Default::default()
+        };
+
+        let report = compute_repo_stats(&entries, &filter, now);
+        assert_eq!(report.total_commits, 2);
+        assert_eq!(report.active_contributors, 2);
+    }
+
+    #[test]
+    fn parses_git_log_stats_format() {
+        let raw = "abc123\x1fLuis\x1fluis@example.com\x1f1700000000\x1fp1 p2\n";
+        let parsed = parse_stats_log(raw);
+        assert_eq!(parsed.len(), 1);
+        assert_eq!(parsed[0].author_name, "Luis");
+        assert!(parsed[0].is_merge);
+    }
+}

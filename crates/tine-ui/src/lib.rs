@@ -1,5 +1,6 @@
 mod graph_cell;
 mod repo_view;
+mod stats_chart;
 pub mod window;
 
 use std::path::PathBuf;

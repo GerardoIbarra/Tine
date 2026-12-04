@@ -4,6 +4,7 @@ use tokio::process::Command;
 
 use crate::error::{CoreError, Result};
 use crate::model::{ChangedFile, CommitDetail, FileChangeStatus};
+use crate::stats::{parse_stats_log, StatsCommitEntry};
 
 /// Wrapper around the system `git` binary for write, network, and patch operations.
 ///
@@ -76,6 +77,31 @@ impl GitCliRunner {
             files,
             diff,
         })
+    }
+
+    /// Load lightweight commit metadata across the full repository history for statistics.
+    pub async fn repo_stats_entries(&self, repo_root: &Path) -> Result<Vec<StatsCommitEntry>> {
+        let output = Command::new("git")
+            .current_dir(repo_root)
+            .args([
+                "log",
+                "--all",
+                "--no-color",
+                "--format=%H%x1f%an%x1f%ae%x1f%at%x1f%P",
+            ])
+            .output()
+            .await?;
+
+        if !output.status.success() {
+            let stderr = String::from_utf8_lossy(&output.stderr);
+            // Empty/unborn repositories have no commits yet.
+            if stderr.contains("does not have any commits yet") {
+                return Ok(Vec::new());
+            }
+            return Err(CoreError::GitCli(stderr.trim().to_string()));
+        }
+
+        Ok(parse_stats_log(&String::from_utf8_lossy(&output.stdout)))
     }
 }
 

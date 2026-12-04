@@ -8,6 +8,7 @@ pub mod graph;
 pub mod model;
 pub mod service;
 pub mod state;
+pub mod stats;
 pub mod updater;
 pub mod watcher;
 
@@ -21,4 +22,8 @@ pub use model::{
 };
 pub use service::{RepoCommand, RepoEvent, RepoHandle, RepoService};
 pub use state::AppState;
+pub use stats::{
+    compute_repo_stats, list_contributors, ChartBucket, ContributorStat, DateRangePreset,
+    RepoStatsReport, StatsCommitEntry, StatsFilter,
+};
 pub use updater::{UpdateInfo, CHECK_INTERVAL_SECS, CURRENT_VERSION};

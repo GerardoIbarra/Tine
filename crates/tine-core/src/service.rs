@@ -7,6 +7,7 @@ use crate::avatar::fetch_avatar_bytes;
 use crate::git::cli::GitCliRunner;
 use crate::git::reader::{GitReader, DEFAULT_COMMIT_LIMIT};
 use crate::model::{CommitDetail, RepoSnapshot};
+use crate::stats::StatsCommitEntry;
 use crate::updater::{check_for_updates, download_and_apply_update, UpdateInfo, CURRENT_VERSION};
 
 /// Commands sent from the UI thread to the background `RepoService`.
@@ -15,6 +16,7 @@ pub enum RepoCommand {
     OpenRepo { path: PathBuf },
     Refresh { path: PathBuf },
     LoadCommitDetail { path: PathBuf, commit_id: String },
+    LoadRepoStats { path: PathBuf },
     LoadAvatars { emails: Vec<String> },
     CheckUpdates { force: bool },
     InstallUpdate(UpdateInfo),
@@ -28,6 +30,10 @@ pub enum RepoEvent {
     CommitDetailLoaded {
         repo_path: PathBuf,
         detail: CommitDetail,
+    },
+    RepoStatsLoaded {
+        repo_path: PathBuf,
+        entries: Vec<StatsCommitEntry>,
     },
     AvatarLoaded {
         email: String,
@@ -65,6 +71,10 @@ impl RepoHandle {
 
     pub fn load_commit_detail(&self, path: PathBuf, commit_id: String) {
         self.send(RepoCommand::LoadCommitDetail { path, commit_id });
+    }
+
+    pub fn load_repo_stats(&self, path: PathBuf) {
+        self.send(RepoCommand::LoadRepoStats { path });
     }
 
     pub fn load_avatars(&self, emails: Vec<String>) {
@@ -153,6 +163,19 @@ async fn run_loop(cmd_rx: Receiver<RepoCommand>, evt_tx: Sender<RepoEvent>) {
                     }
                 }
             }
+            RepoCommand::LoadRepoStats { path } => match cli.repo_stats_entries(&path).await {
+                Ok(entries) => {
+                    let _ = evt_tx
+                        .send(RepoEvent::RepoStatsLoaded {
+                            repo_path: path,
+                            entries,
+                        })
+                        .await;
+                }
+                Err(err) => {
+                    let _ = evt_tx.send(RepoEvent::Error(err.to_string())).await;
+                }
+            },
             RepoCommand::LoadAvatars { emails } => {
                 let tx = evt_tx.clone();
                 tokio::spawn(async move {

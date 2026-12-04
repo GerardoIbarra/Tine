@@ -23,14 +23,25 @@ template $TineRepoView : Gtk.Box {
 
       Gtk.Box {
         orientation: horizontal;
-        spacing: 6;
+        styles ["linked"]
 
-        Gtk.Label commits_count_label {
-          label: "All Commits";
-          xalign: 0;
+        Gtk.ToggleButton nav_history_button {
+          label: "Historial";
+          active: true;
           hexpand: true;
-          styles ["heading"]
         }
+
+        Gtk.ToggleButton nav_stats_button {
+          label: "Estadísticas";
+          group: nav_history_button;
+          hexpand: true;
+        }
+      }
+
+      Gtk.Label commits_count_label {
+        label: "All Commits";
+        xalign: 0;
+        styles ["caption", "dim-label"]
       }
 
       Gtk.SearchEntry ref_filter_entry {
@@ -78,7 +89,14 @@ template $TineRepoView : Gtk.Box {
       }
     };
 
-    end-child: Gtk.Paned repo_vertical_paned {
+    end-child: Gtk.Stack main_view_stack {
+      vexpand: true;
+      hexpand: true;
+      transition-type: crossfade;
+
+      Gtk.StackPage {
+        name: "history";
+        child: Gtk.Paned repo_vertical_paned {
       orientation: vertical;
       position: 380;
       shrink-start-child: false;
@@ -290,6 +308,253 @@ template $TineRepoView : Gtk.Box {
           }
         }
       };
+    };
+      }
+
+      Gtk.StackPage {
+        name: "stats";
+        child: Gtk.ScrolledWindow {
+          vexpand: true;
+          hexpand: true;
+
+          child: Gtk.Box {
+            orientation: vertical;
+            spacing: 14;
+            margin-top: 14;
+            margin-bottom: 18;
+            margin-start: 16;
+            margin-end: 16;
+
+            Gtk.Box {
+              orientation: vertical;
+              spacing: 10;
+              styles ["card", "stats-card"]
+
+              Gtk.Box {
+                orientation: horizontal;
+                spacing: 10;
+
+                Gtk.Label {
+                  label: "Periodo:";
+                  styles ["caption", "dim-label"]
+                }
+
+                Gtk.DropDown stats_date_dropdown {
+                  model: Gtk.StringList {
+                    strings [
+                      "Todo el historial",
+                      "Últimos 7 días",
+                      "Últimos 30 días",
+                      "Últimos 90 días",
+                      "Último año",
+                      "Rango personalizado",
+                    ]
+                  };
+                }
+
+                Gtk.Box stats_custom_dates_box {
+                  orientation: horizontal;
+                  spacing: 6;
+                  visible: false;
+
+                  Gtk.Entry stats_from_entry {
+                    placeholder-text: "Desde YYYY-MM-DD";
+                    width-chars: 15;
+                  }
+
+                  Gtk.Label {
+                    label: "→";
+                    styles ["dim-label"]
+                  }
+
+                  Gtk.Entry stats_to_entry {
+                    placeholder-text: "Hasta YYYY-MM-DD";
+                    width-chars: 15;
+                  }
+                }
+
+                Gtk.Label {
+                  label: "Contribuidor:";
+                  margin-start: 6;
+                  styles ["caption", "dim-label"]
+                }
+
+                Gtk.DropDown stats_contributor_dropdown {
+                  hexpand: true;
+                  enable-search: true;
+                }
+              }
+
+              Gtk.Box {
+                orientation: horizontal;
+                spacing: 14;
+
+                Gtk.CheckButton stats_no_merges_check {
+                  label: "Excluir merges (--no-merges)";
+                }
+
+                Gtk.CheckButton stats_no_bots_check {
+                  label: "Excluir bots";
+                }
+
+                Gtk.Box {
+                  hexpand: true;
+                }
+
+                Gtk.Button stats_reset_button {
+                  label: "Limpiar filtros";
+                  styles ["flat"]
+                }
+              }
+            }
+
+            Gtk.Box {
+              orientation: horizontal;
+              homogeneous: true;
+              spacing: 12;
+
+              Gtk.Box {
+                orientation: vertical;
+                spacing: 2;
+                styles ["card", "stats-card"]
+
+                Gtk.Label {
+                  label: "Commits";
+                  xalign: 0;
+                  styles ["caption", "dim-label"]
+                }
+
+                Gtk.Label stats_kpi_commits_label {
+                  label: "—";
+                  xalign: 0;
+                  styles ["title-2"]
+                }
+              }
+
+              Gtk.Box {
+                orientation: vertical;
+                spacing: 2;
+                styles ["card", "stats-card"]
+
+                Gtk.Label {
+                  label: "Contribuidores";
+                  xalign: 0;
+                  styles ["caption", "dim-label"]
+                }
+
+                Gtk.Label stats_kpi_contributors_label {
+                  label: "—";
+                  xalign: 0;
+                  styles ["title-2"]
+                }
+              }
+
+              Gtk.Box {
+                orientation: vertical;
+                spacing: 2;
+                styles ["card", "stats-card"]
+
+                Gtk.Label {
+                  label: "Días activos";
+                  xalign: 0;
+                  styles ["caption", "dim-label"]
+                }
+
+                Gtk.Label stats_kpi_days_label {
+                  label: "—";
+                  xalign: 0;
+                  styles ["title-2"]
+                }
+              }
+            }
+
+            Gtk.Box {
+              orientation: vertical;
+              spacing: 8;
+              styles ["card", "stats-card"]
+
+              Gtk.Label stats_timeline_title_label {
+                label: "Commits en el tiempo";
+                xalign: 0;
+                styles ["heading"]
+              }
+
+              Gtk.Box stats_timeline_host {
+                orientation: vertical;
+                hexpand: true;
+              }
+            }
+
+            Gtk.Box {
+              orientation: horizontal;
+              homogeneous: true;
+              spacing: 12;
+
+              Gtk.Box {
+                orientation: vertical;
+                spacing: 8;
+                styles ["card", "stats-card"]
+
+                Gtk.Label {
+                  label: "Por día de la semana";
+                  xalign: 0;
+                  styles ["heading"]
+                }
+
+                Gtk.Box stats_weekday_host {
+                  orientation: vertical;
+                  hexpand: true;
+                }
+              }
+
+              Gtk.Box {
+                orientation: vertical;
+                spacing: 8;
+                styles ["card", "stats-card"]
+
+                Gtk.Label {
+                  label: "Por hora del día (UTC)";
+                  xalign: 0;
+                  styles ["heading"]
+                }
+
+                Gtk.Box stats_hour_host {
+                  orientation: vertical;
+                  hexpand: true;
+                }
+              }
+            }
+
+            Gtk.Box {
+              orientation: vertical;
+              spacing: 8;
+              styles ["card", "stats-card"]
+
+              Gtk.Box {
+                orientation: horizontal;
+                spacing: 8;
+
+                Gtk.Label {
+                  label: "Contribuidores";
+                  xalign: 0;
+                  hexpand: true;
+                  styles ["heading"]
+                }
+
+                Gtk.Label {
+                  label: "Haz clic en un autor para filtrar";
+                  styles ["caption", "dim-label"]
+                }
+              }
+
+              Gtk.ListBox stats_contributors_list {
+                selection-mode: none;
+                styles ["boxed-list"]
+              }
+            }
+          };
+        };
+      }
     };
   }
 }
