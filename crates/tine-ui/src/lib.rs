@@ -2,6 +2,7 @@ mod graph_cell;
 mod personal_stats;
 mod repo_view;
 mod stats_chart;
+mod stats_visuals;
 pub mod window;
 
 use std::path::PathBuf;

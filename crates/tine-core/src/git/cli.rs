@@ -5,7 +5,9 @@ use tokio::process::Command;
 
 use crate::error::{CoreError, Result};
 use crate::model::{ChangedFile, CommitDetail, FileChangeStatus, WorkingFile, WorkingTreeStatus};
-use crate::stats::{parse_stats_log, StatsCommitEntry};
+use crate::stats::{
+    parse_numstat_log, parse_stats_log, primary_language_from_files, StatsCommitEntry,
+};
 
 /// Wrapper around the system `git` binary for write, network, and patch operations.
 ///
@@ -104,6 +106,48 @@ impl GitCliRunner {
         }
 
         Ok(parse_stats_log(&String::from_utf8_lossy(&output.stdout)))
+    }
+
+    /// Load full-history commits with `--numstat` (lines +/- and languages) for personal stats.
+    pub async fn personal_stats_entries(&self, repo_root: &Path) -> Result<Vec<StatsCommitEntry>> {
+        let output = Command::new("git")
+            .current_dir(repo_root)
+            .args([
+                "log",
+                "--all",
+                "--no-color",
+                "--numstat",
+                "--no-renames",
+                "--date=raw",
+                "--format=%x1e%H%x1f%an%x1f%ae%x1f%ad%x1f%P",
+            ])
+            .output()
+            .await?;
+
+        if !output.status.success() {
+            let stderr = String::from_utf8_lossy(&output.stderr);
+            if stderr.contains("does not have any commits yet") {
+                return Ok(Vec::new());
+            }
+            return Err(CoreError::GitCli(stderr.trim().to_string()));
+        }
+
+        Ok(parse_numstat_log(&String::from_utf8_lossy(&output.stdout)))
+    }
+
+    /// Detect the dominant language of the repository from tracked files (`git ls-files`).
+    pub async fn primary_language(&self, repo_root: &Path) -> Option<String> {
+        let output = Command::new("git")
+            .current_dir(repo_root)
+            .args(["ls-files"])
+            .output()
+            .await
+            .ok()?;
+        if !output.status.success() {
+            return None;
+        }
+        let text = String::from_utf8_lossy(&output.stdout);
+        primary_language_from_files(text.lines())
     }
 
     /// Return staged and unstaged/untracked changes via `git status --porcelain=v1 -uall`.

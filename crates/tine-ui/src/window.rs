@@ -184,6 +184,24 @@ impl TineWindow {
             }
         });
         self.add_action(&dismiss_update_action);
+
+        let scan_folder_action = gio::SimpleAction::new("scan-repos-folder", None);
+        let win_weak = self.downgrade();
+        scan_folder_action.connect_activate(move |_, _| {
+            if let Some(win) = win_weak.upgrade() {
+                win.prompt_scan_repos_folder();
+            }
+        });
+        self.add_action(&scan_folder_action);
+
+        let clear_scans_action = gio::SimpleAction::new("clear-scan-roots", None);
+        let win_weak = self.downgrade();
+        clear_scans_action.connect_activate(move |_, _| {
+            if let Some(win) = win_weak.upgrade() {
+                win.clear_scan_roots();
+            }
+        });
+        self.add_action(&clear_scans_action);
     }
 
     fn setup_tabs(&self) {
@@ -336,6 +354,60 @@ impl TineWindow {
         self.imp().file_chooser.replace(Some(dialog));
     }
 
+    #[allow(deprecated)]
+    fn prompt_scan_repos_folder(&self) {
+        let dialog = gtk4::FileChooserNative::builder()
+            .title("Seleccionar carpeta de repositorios")
+            .transient_for(self)
+            .modal(true)
+            .action(gtk4::FileChooserAction::SelectFolder)
+            .accept_label("Escanear")
+            .cancel_label("Cancelar")
+            .build();
+
+        let win_weak = self.downgrade();
+        dialog.connect_response(move |dialog, response| {
+            if response == gtk4::ResponseType::Accept {
+                if let Some(path) = dialog.file().and_then(|f| f.path()) {
+                    if let Some(win) = win_weak.upgrade() {
+                        win.add_scan_root(path);
+                    }
+                }
+            }
+            if let Some(win) = win_weak.upgrade() {
+                win.imp().file_chooser.borrow_mut().take();
+            }
+        });
+
+        dialog.show();
+        self.imp().file_chooser.replace(Some(dialog));
+    }
+
+    fn add_scan_root(&self, path: PathBuf) {
+        {
+            let mut state = self.imp().app_state.borrow_mut();
+            if !state.scan_roots.contains(&path) {
+                state.scan_roots.push(path);
+                if let Err(err) = state.save() {
+                    tracing::warn!(%err, "failed to persist scan_roots");
+                }
+            }
+        }
+        self.reload_personal_stats();
+    }
+
+    fn clear_scan_roots(&self) {
+        {
+            let mut state = self.imp().app_state.borrow_mut();
+            state.scan_roots.clear();
+            if let Err(err) = state.save() {
+                tracing::warn!(%err, "failed to persist cleared scan_roots");
+            }
+        }
+        self.show_toast("Carpetas escaneadas eliminadas");
+        self.reload_personal_stats();
+    }
+
     /// Dispatch opening a Git repository to the background `RepoService`.
     pub fn open_repository(&self, path: PathBuf) {
         if let Some(handle) = self.imp().repo_handle.get() {
@@ -405,12 +477,12 @@ impl TineWindow {
 
     fn reload_personal_stats(&self) {
         let paths = self.collect_known_repo_paths();
-        if paths.is_empty() {
-            self.show_toast("Abre al menos un repositorio para ver tus estadísticas personales");
-            return;
-        }
+        let scan_roots = self.imp().app_state.borrow().scan_roots.clone();
         if let Some(handle) = self.imp().repo_handle.get() {
-            handle.load_personal_stats(paths);
+            handle.load_github_profile();
+            if !paths.is_empty() || !scan_roots.is_empty() {
+                handle.load_personal_stats(paths, scan_roots);
+            }
         }
     }
 
@@ -470,9 +542,26 @@ impl TineWindow {
                 default_identity,
                 repos,
             } => {
+                let scan_count = self.imp().app_state.borrow().scan_roots.len();
                 if let Some((_, view)) = self.find_personal_stats_tab() {
-                    view.apply_data(default_identity, repos);
+                    view.apply_data(default_identity, repos, scan_count);
                 }
+            }
+            RepoEvent::GithubProfileLoaded(profile) => {
+                if let Some((_, view)) = self.find_personal_stats_tab() {
+                    view.apply_github_profile(profile);
+                }
+            }
+            RepoEvent::GithubDisconnected => {
+                if let Some((_, view)) = self.find_personal_stats_tab() {
+                    view.apply_github_disconnected();
+                }
+            }
+            RepoEvent::GithubError(msg) => {
+                if let Some((_, view)) = self.find_personal_stats_tab() {
+                    view.apply_github_error(&msg);
+                }
+                self.show_toast(&msg);
             }
             RepoEvent::WorkingTreeLoaded { repo_path, status } => {
                 if let Some((_, view)) = self.find_tab_by_path(&repo_path) {

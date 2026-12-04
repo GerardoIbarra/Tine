@@ -6,8 +6,9 @@ use async_channel::{Receiver, Sender};
 use crate::avatar::fetch_avatar_bytes;
 use crate::git::cli::GitCliRunner;
 use crate::git::reader::{GitReader, DEFAULT_COMMIT_LIMIT};
+use crate::github::{self, GithubProfile};
 use crate::model::{CommitDetail, RepoSnapshot, WorkingTreeStatus};
-use crate::stats::StatsCommitEntry;
+use crate::stats::{discover_git_repos, PersonalRepoData, StatsCommitEntry};
 use crate::updater::{check_for_updates, download_and_apply_update, UpdateInfo, CURRENT_VERSION};
 
 /// Commands sent from the UI thread to the background `RepoService`.
@@ -28,7 +29,13 @@ pub enum RepoCommand {
     },
     LoadPersonalStats {
         repo_paths: Vec<PathBuf>,
+        scan_roots: Vec<PathBuf>,
     },
+    LoadGithubProfile,
+    SaveGithubToken {
+        token: String,
+    },
+    ClearGithubToken,
     LoadWorkingTree {
         path: PathBuf,
     },
@@ -108,8 +115,11 @@ pub enum RepoEvent {
     },
     PersonalStatsLoaded {
         default_identity: Vec<String>,
-        repos: Vec<(String, PathBuf, Vec<StatsCommitEntry>)>,
+        repos: Vec<PersonalRepoData>,
     },
+    GithubProfileLoaded(GithubProfile),
+    GithubDisconnected,
+    GithubError(String),
     WorkingTreeLoaded {
         repo_path: PathBuf,
         status: WorkingTreeStatus,
@@ -170,8 +180,23 @@ impl RepoHandle {
         self.send(RepoCommand::LoadRepoStats { path });
     }
 
-    pub fn load_personal_stats(&self, repo_paths: Vec<PathBuf>) {
-        self.send(RepoCommand::LoadPersonalStats { repo_paths });
+    pub fn load_personal_stats(&self, repo_paths: Vec<PathBuf>, scan_roots: Vec<PathBuf>) {
+        self.send(RepoCommand::LoadPersonalStats {
+            repo_paths,
+            scan_roots,
+        });
+    }
+
+    pub fn load_github_profile(&self) {
+        self.send(RepoCommand::LoadGithubProfile);
+    }
+
+    pub fn save_github_token(&self, token: String) {
+        self.send(RepoCommand::SaveGithubToken { token });
+    }
+
+    pub fn clear_github_token(&self) {
+        self.send(RepoCommand::ClearGithubToken);
     }
 
     pub fn load_working_tree(&self, path: PathBuf) {
@@ -357,29 +382,102 @@ async fn run_loop(cmd_rx: Receiver<RepoCommand>, evt_tx: Sender<RepoEvent>) {
                     let _ = evt_tx.send(RepoEvent::Error(err.to_string())).await;
                 }
             },
-            RepoCommand::LoadPersonalStats { repo_paths } => {
-                let default_identity = cli.global_user_identity().await;
-                let mut repos = Vec::new();
-                for path in repo_paths {
-                    if !path.exists() {
-                        continue;
+            RepoCommand::LoadPersonalStats {
+                repo_paths,
+                scan_roots,
+            } => {
+                let tx = evt_tx.clone();
+                let cli_clone = cli.clone();
+                tokio::spawn(async move {
+                    let default_identity = cli_clone.global_user_identity().await;
+                    let mut all_paths = repo_paths;
+                    if !scan_roots.is_empty() {
+                        let discovered = tokio::task::spawn_blocking(move || {
+                            let mut out = Vec::new();
+                            for root in scan_roots {
+                                out.extend(discover_git_repos(&root, 4, 80));
+                            }
+                            out
+                        })
+                        .await
+                        .unwrap_or_default();
+                        for p in discovered {
+                            if !all_paths.contains(&p) {
+                                all_paths.push(p);
+                            }
+                        }
                     }
-                    if let Ok(entries) = cli.repo_stats_entries(&path).await {
-                        let name = path
-                            .file_name()
-                            .and_then(|n| n.to_str())
-                            .unwrap_or("Repositorio")
-                            .to_string();
-                        repos.push((name, path, entries));
+
+                    let mut repos = Vec::new();
+                    for path in all_paths {
+                        if !path.exists() {
+                            continue;
+                        }
+                        if let Ok(entries) = cli_clone.personal_stats_entries(&path).await {
+                            let name = path
+                                .file_name()
+                                .and_then(|n| n.to_str())
+                                .unwrap_or("Repositorio")
+                                .to_string();
+                            let primary_language = cli_clone.primary_language(&path).await;
+                            repos.push(PersonalRepoData {
+                                name,
+                                path,
+                                primary_language,
+                                entries,
+                            });
+                        }
                     }
-                }
-                let _ = evt_tx
-                    .send(RepoEvent::PersonalStatsLoaded {
-                        default_identity,
-                        repos,
-                    })
-                    .await;
+                    let _ = tx
+                        .send(RepoEvent::PersonalStatsLoaded {
+                            default_identity,
+                            repos,
+                        })
+                        .await;
+                });
             }
+            RepoCommand::LoadGithubProfile => {
+                let tx = evt_tx.clone();
+                tokio::spawn(async move {
+                    let Some(token) = github::load_token() else {
+                        let _ = tx.send(RepoEvent::GithubDisconnected).await;
+                        return;
+                    };
+                    match github::fetch_profile(&token).await {
+                        Ok(profile) => {
+                            let _ = tx.send(RepoEvent::GithubProfileLoaded(profile)).await;
+                        }
+                        Err(err) => {
+                            let _ = tx.send(RepoEvent::GithubError(err.to_string())).await;
+                        }
+                    }
+                });
+            }
+            RepoCommand::SaveGithubToken { token } => {
+                let tx = evt_tx.clone();
+                tokio::spawn(async move {
+                    if let Err(err) = github::save_token(&token) {
+                        let _ = tx.send(RepoEvent::GithubError(err.to_string())).await;
+                        return;
+                    }
+                    match github::fetch_profile(&token).await {
+                        Ok(profile) => {
+                            let _ = tx.send(RepoEvent::GithubProfileLoaded(profile)).await;
+                        }
+                        Err(err) => {
+                            let _ = tx.send(RepoEvent::GithubError(err.to_string())).await;
+                        }
+                    }
+                });
+            }
+            RepoCommand::ClearGithubToken => match github::clear_token() {
+                Ok(()) => {
+                    let _ = evt_tx.send(RepoEvent::GithubDisconnected).await;
+                }
+                Err(err) => {
+                    let _ = evt_tx.send(RepoEvent::GithubError(err.to_string())).await;
+                }
+            },
             RepoCommand::LoadWorkingTree { path } => {
                 emit_working_tree(&cli, &evt_tx, &path).await;
             }

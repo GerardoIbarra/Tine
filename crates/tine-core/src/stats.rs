@@ -1,10 +1,11 @@
 //! Repository statistics engine (date range, contributor, merge, and bot filters).
 
 use std::collections::{BTreeMap, HashMap, HashSet};
-use std::path::PathBuf;
+use std::fs;
+use std::path::{Path, PathBuf};
 
 /// Lightweight commit metadata loaded across the full repository history for statistics.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct StatsCommitEntry {
     pub id: String,
     pub author_name: String,
@@ -13,6 +14,43 @@ pub struct StatsCommitEntry {
     /// Author's timezone offset from UTC in seconds (e.g. `-21600` for `-0600`).
     pub tz_offset_secs: i64,
     pub is_merge: bool,
+    /// Lines added (only populated by the `--numstat` personal loader).
+    pub additions: u32,
+    /// Lines deleted (only populated by the `--numstat` personal loader).
+    pub deletions: u32,
+    /// Unique languages touched by this commit (only populated by the `--numstat` loader).
+    pub languages: Vec<String>,
+}
+
+/// A local repository with its commits for the personal multi-repo dashboard.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PersonalRepoData {
+    pub name: String,
+    pub path: PathBuf,
+    pub primary_language: Option<String>,
+    pub entries: Vec<StatsCommitEntry>,
+}
+
+/// Daily contribution counts aligned to full weeks (first day is always a Sunday).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ContributionCalendar {
+    /// Days since 1970-01-01 of the first cell (a Sunday).
+    pub start_day: i64,
+    /// One count per day starting at `start_day`.
+    pub counts: Vec<usize>,
+}
+
+impl ContributionCalendar {
+    pub fn total(&self) -> usize {
+        self.counts.iter().sum()
+    }
+}
+
+/// Share of a language in the personal dashboard donuts.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LanguageShare {
+    pub language: String,
+    pub count: usize,
 }
 
 /// Quick date-range presets for the statistics filter bar.
@@ -106,6 +144,211 @@ pub struct PersonalStatsReport {
     pub by_weekday: Vec<ChartBucket>,
     pub by_hour: Vec<ChartBucket>,
     pub by_repo: Vec<PersonalRepoBreakdown>,
+    pub total_additions: u64,
+    pub total_deletions: u64,
+    pub languages_by_commit: Vec<LanguageShare>,
+    pub languages_by_repo: Vec<LanguageShare>,
+    /// Last-year calendar (ignores the date preset; respects identity/merge filters).
+    pub calendar: ContributionCalendar,
+    /// Weekly totals for the last year (for the smooth area curve).
+    pub yearly_curve: Vec<ChartBucket>,
+}
+
+/// Map a file path to a display language name based on its extension.
+pub fn language_for_path(path: &str) -> Option<&'static str> {
+    let file = path.rsplit('/').next().unwrap_or(path);
+    let lower = file.to_lowercase();
+    match lower.as_str() {
+        "dockerfile" => return Some("Dockerfile"),
+        "makefile" => return Some("Makefile"),
+        _ => {}
+    }
+    let ext = lower.rsplit_once('.').map(|(_, e)| e)?;
+    let lang = match ext {
+        "rs" => "Rust",
+        "ts" | "tsx" | "mts" | "cts" => "TypeScript",
+        "js" | "jsx" | "mjs" | "cjs" => "JavaScript",
+        "vue" => "Vue",
+        "svelte" => "Svelte",
+        "css" => "CSS",
+        "scss" | "sass" => "SCSS",
+        "less" => "Less",
+        "html" | "htm" => "HTML",
+        "py" => "Python",
+        "go" => "Go",
+        "java" => "Java",
+        "kt" | "kts" => "Kotlin",
+        "swift" => "Swift",
+        "dart" => "Dart",
+        "rb" => "Ruby",
+        "php" => "PHP",
+        "cs" => "C#",
+        "c" | "h" => "C",
+        "cpp" | "cc" | "cxx" | "hpp" | "hh" => "C++",
+        "sh" | "bash" | "zsh" => "Shell",
+        "sql" => "SQL",
+        "blp" => "Blueprint",
+        "lua" => "Lua",
+        "ex" | "exs" => "Elixir",
+        "md" | "mdx" => "Markdown",
+        _ => return None,
+    };
+    Some(lang)
+}
+
+/// Return the most common language among `paths` (by file count), ignoring Markdown.
+pub fn primary_language_from_files<'a>(paths: impl IntoIterator<Item = &'a str>) -> Option<String> {
+    let mut counts: HashMap<&'static str, usize> = HashMap::new();
+    for p in paths {
+        if let Some(lang) = language_for_path(p) {
+            if lang != "Markdown" {
+                *counts.entry(lang).or_insert(0) += 1;
+            }
+        }
+    }
+    counts
+        .into_iter()
+        .max_by(|a, b| a.1.cmp(&b.1).then_with(|| b.0.cmp(a.0)))
+        .map(|(lang, _)| lang.to_string())
+}
+
+/// Parse `git log --numstat --date=raw --format=%x1e%H%x1f%an%x1f%ae%x1f%ad%x1f%P` output.
+pub fn parse_numstat_log(stdout: &str) -> Vec<StatsCommitEntry> {
+    let mut out = Vec::new();
+    for record in stdout.split('\x1e') {
+        let mut lines = record.lines();
+        let Some(header) = lines.next() else {
+            continue;
+        };
+        let mut parsed = parse_stats_log(header);
+        let Some(mut entry) = parsed.pop() else {
+            continue;
+        };
+
+        let mut langs: Vec<String> = Vec::new();
+        for line in lines {
+            let mut cols = line.split('\t');
+            let (Some(add), Some(del), Some(path)) = (cols.next(), cols.next(), cols.next()) else {
+                continue;
+            };
+            entry.additions = entry
+                .additions
+                .saturating_add(add.trim().parse::<u32>().unwrap_or(0));
+            entry.deletions = entry
+                .deletions
+                .saturating_add(del.trim().parse::<u32>().unwrap_or(0));
+            // Renames look like `src/{old => new}.rs` or `old => new`; keep the destination.
+            let dest = path
+                .rsplit(" => ")
+                .next()
+                .unwrap_or(path)
+                .trim_end_matches('}');
+            if let Some(lang) = language_for_path(dest) {
+                if !langs.iter().any(|l| l == lang) {
+                    langs.push(lang.to_string());
+                }
+            }
+        }
+        entry.languages = langs;
+        out.push(entry);
+    }
+    out
+}
+
+/// Recursively discover Git repositories under `root` (up to `max_depth` levels).
+///
+/// Skips hidden directories and heavy dependency folders, and stops descending once a
+/// directory containing `.git` is found.
+pub fn discover_git_repos(root: &Path, max_depth: usize, limit: usize) -> Vec<PathBuf> {
+    const SKIP: &[&str] = &[
+        "node_modules",
+        "target",
+        "vendor",
+        "dist",
+        "build",
+        "__pycache__",
+        ".venv",
+        "venv",
+    ];
+
+    let mut found = Vec::new();
+    let mut stack: Vec<(PathBuf, usize)> = vec![(root.to_path_buf(), 0)];
+    while let Some((dir, depth)) = stack.pop() {
+        if found.len() >= limit {
+            break;
+        }
+        if dir.join(".git").exists() {
+            found.push(dir);
+            continue;
+        }
+        if depth >= max_depth {
+            continue;
+        }
+        let Ok(read) = fs::read_dir(&dir) else {
+            continue;
+        };
+        for item in read.flatten() {
+            let Ok(ft) = item.file_type() else {
+                continue;
+            };
+            if !ft.is_dir() {
+                continue;
+            }
+            let name = item.file_name();
+            let name = name.to_string_lossy();
+            if name.starts_with('.') || SKIP.contains(&name.as_ref()) {
+                continue;
+            }
+            stack.push((item.path(), depth + 1));
+        }
+    }
+    found.sort();
+    found
+}
+
+fn last_year_calendar_start(today_day: i64) -> i64 {
+    let start = today_day - 364;
+    // Weekday with Sunday = 0 (1970-01-01 was a Thursday = 4).
+    let weekday = (start + 4).rem_euclid(7);
+    start - weekday
+}
+
+/// Build a GitHub-style last-year calendar from local day indexes.
+pub fn build_calendar(
+    day_indexes: impl IntoIterator<Item = i64>,
+    today_day: i64,
+) -> ContributionCalendar {
+    let start_day = last_year_calendar_start(today_day);
+    let len = (today_day - start_day + 1).max(0) as usize;
+    let mut counts = vec![0usize; len];
+    for d in day_indexes {
+        if d >= start_day && d <= today_day {
+            counts[(d - start_day) as usize] += 1;
+        }
+    }
+    ContributionCalendar { start_day, counts }
+}
+
+/// Aggregate a calendar into weekly buckets (labelled `dd/mm` of each week's Sunday).
+pub fn calendar_weekly_curve(calendar: &ContributionCalendar) -> Vec<ChartBucket> {
+    calendar
+        .counts
+        .chunks(7)
+        .enumerate()
+        .map(|(week, chunk)| {
+            let day = calendar.start_day + (week as i64) * 7;
+            let (y, m, _) = civil_from_days(day);
+            ChartBucket {
+                label: format!("{:02}/{m:02}", y.rem_euclid(100)),
+                count: chunk.iter().sum(),
+            }
+        })
+        .collect()
+}
+
+/// `(year, month, day)` for a day index since 1970-01-01 (public helper for UI labels).
+pub fn ymd_from_day_index(day: i64) -> (i64, u32, u32) {
+    civil_from_days(day)
 }
 
 /// Parse `git log --date=raw --format=%H%x1f%an%x1f%ae%x1f%ad%x1f%P` output into `StatsCommitEntry` rows.
@@ -131,6 +374,7 @@ pub fn parse_stats_log(stdout: &str) -> Vec<StatsCommitEntry> {
             timestamp,
             tz_offset_secs,
             is_merge,
+            ..Default::default()
         });
     }
     out
@@ -304,7 +548,7 @@ pub fn compute_repo_stats(
 /// `identity_terms` is a list of lowercased substrings (e.g. user email(s) or name)
 /// used to match the user's own commits across repositories. If empty, all commits are included.
 pub fn compute_personal_stats(
-    repos: &[(String, PathBuf, Vec<StatsCommitEntry>)],
+    repos: &[PersonalRepoData],
     identity_terms: &[String],
     filter: &StatsFilter,
     now_unix: i64,
@@ -318,25 +562,19 @@ pub fn compute_personal_stats(
 
     let mut matched: Vec<&StatsCommitEntry> = Vec::new();
     let mut repo_counts: Vec<(String, PathBuf, usize)> = Vec::new();
+    let mut calendar_days: Vec<i64> = Vec::new();
+    let mut repo_lang_counts: HashMap<String, usize> = HashMap::new();
+    let mut latest_tz_offset = 0i64;
+    let mut latest_seen_ts = i64::MIN;
 
-    for (name, path, entries) in repos {
+    for repo in repos {
         let mut count_for_repo = 0usize;
-        for entry in entries {
+        for entry in &repo.entries {
             if filter.exclude_merges && entry.is_merge {
                 continue;
             }
             if filter.exclude_bots && is_bot_author(&entry.author_name, &entry.author_email) {
                 continue;
-            }
-            if let Some(min) = min_ts {
-                if entry.timestamp < min {
-                    continue;
-                }
-            }
-            if let Some(max) = max_ts {
-                if entry.timestamp > max {
-                    continue;
-                }
             }
             if !normalized_terms.is_empty() {
                 let email_lc = entry.author_email.to_lowercase();
@@ -348,11 +586,32 @@ pub fn compute_personal_stats(
                     continue;
                 }
             }
+
+            // Calendar always covers the last year regardless of the date preset.
+            calendar_days.push((entry.timestamp + entry.tz_offset_secs).div_euclid(86_400));
+            if entry.timestamp > latest_seen_ts {
+                latest_seen_ts = entry.timestamp;
+                latest_tz_offset = entry.tz_offset_secs;
+            }
+
+            if let Some(min) = min_ts {
+                if entry.timestamp < min {
+                    continue;
+                }
+            }
+            if let Some(max) = max_ts {
+                if entry.timestamp > max {
+                    continue;
+                }
+            }
             matched.push(entry);
             count_for_repo += 1;
         }
         if count_for_repo > 0 {
-            repo_counts.push((name.clone(), path.clone(), count_for_repo));
+            repo_counts.push((repo.name.clone(), repo.path.clone(), count_for_repo));
+            if let Some(ref lang) = repo.primary_language {
+                *repo_lang_counts.entry(lang.clone()).or_insert(0) += 1;
+            }
         }
     }
 
@@ -362,7 +621,9 @@ pub fn compute_personal_stats(
     let mut hour_counts = [0usize; 24];
     let mut earliest_ts = i64::MAX;
     let mut latest_ts = i64::MIN;
-    let mut latest_tz_offset = 0i64;
+    let mut total_additions: u64 = 0;
+    let mut total_deletions: u64 = 0;
+    let mut commit_lang_counts: HashMap<String, usize> = HashMap::new();
 
     for entry in &matched {
         let local_ts = entry.timestamp + entry.tz_offset_secs;
@@ -375,15 +636,20 @@ pub fn compute_personal_stats(
         let hour = (local_ts.rem_euclid(86_400) / 3_600) as usize;
         hour_counts[hour] += 1;
 
-        if local_ts > latest_ts {
-            latest_ts = local_ts;
-            latest_tz_offset = entry.tz_offset_secs;
-        }
+        latest_ts = latest_ts.max(local_ts);
         earliest_ts = earliest_ts.min(local_ts);
+
+        total_additions += u64::from(entry.additions);
+        total_deletions += u64::from(entry.deletions);
+        for lang in &entry.languages {
+            *commit_lang_counts.entry(lang.clone()).or_insert(0) += 1;
+        }
     }
 
     let today_day = (now_unix + latest_tz_offset).div_euclid(86_400);
     let (current_streak_days, longest_streak_days) = compute_streaks(&active_day_set, today_day);
+    let calendar = build_calendar(calendar_days, today_day);
+    let yearly_curve = calendar_weekly_curve(&calendar);
 
     let (timeline_title, timeline) = build_timeline(&matched, earliest_ts, latest_ts);
 
@@ -430,7 +696,26 @@ pub fn compute_personal_stats(
         by_weekday,
         by_hour,
         by_repo,
+        total_additions,
+        total_deletions,
+        languages_by_commit: sorted_language_shares(commit_lang_counts),
+        languages_by_repo: sorted_language_shares(repo_lang_counts),
+        calendar,
+        yearly_curve,
     }
+}
+
+fn sorted_language_shares(map: HashMap<String, usize>) -> Vec<LanguageShare> {
+    let mut list: Vec<LanguageShare> = map
+        .into_iter()
+        .map(|(language, count)| LanguageShare { language, count })
+        .collect();
+    list.sort_by(|a, b| {
+        b.count
+            .cmp(&a.count)
+            .then_with(|| a.language.cmp(&b.language))
+    });
+    list
 }
 
 fn compute_streaks(days: &HashSet<i64>, today_day: i64) -> (usize, usize) {
@@ -642,6 +927,7 @@ mod tests {
                 timestamp: parse_ymd_date("2026-11-01").unwrap() + 36_000,
                 tz_offset_secs: 0,
                 is_merge: false,
+                ..Default::default()
             },
             StatsCommitEntry {
                 id: "2".into(),
@@ -650,6 +936,7 @@ mod tests {
                 timestamp: parse_ymd_date("2026-11-20").unwrap() + 43_200,
                 tz_offset_secs: 0,
                 is_merge: false,
+                ..Default::default()
             },
             StatsCommitEntry {
                 id: "3".into(),
@@ -658,6 +945,7 @@ mod tests {
                 timestamp: parse_ymd_date("2026-12-01").unwrap() + 50_400,
                 tz_offset_secs: 0,
                 is_merge: true,
+                ..Default::default()
             },
             StatsCommitEntry {
                 id: "4".into(),
@@ -666,6 +954,7 @@ mod tests {
                 timestamp: parse_ymd_date("2026-12-02").unwrap() + 3_600,
                 tz_offset_secs: 0,
                 is_merge: false,
+                ..Default::default()
             },
         ]
     }
@@ -728,10 +1017,11 @@ mod tests {
         let day2 = parse_ymd_date("2026-12-03").unwrap() + 15 * 3_600;
         let day3 = parse_ymd_date("2026-12-04").unwrap() + 15 * 3_600;
 
-        let repo_a = (
-            "RepoA".to_string(),
-            PathBuf::from("/tmp/repo-a"),
-            vec![
+        let repo_a = PersonalRepoData {
+            name: "RepoA".to_string(),
+            path: PathBuf::from("/tmp/repo-a"),
+            primary_language: Some("Vue".to_string()),
+            entries: vec![
                 StatsCommitEntry {
                     id: "a1".into(),
                     author_name: "Luis Ibarra".into(),
@@ -739,6 +1029,9 @@ mod tests {
                     timestamp: day1,
                     tz_offset_secs: -6 * 3_600,
                     is_merge: false,
+                    additions: 10,
+                    deletions: 2,
+                    languages: vec!["Vue".into(), "TypeScript".into()],
                 },
                 StatsCommitEntry {
                     id: "a2".into(),
@@ -747,13 +1040,15 @@ mod tests {
                     timestamp: day2,
                     tz_offset_secs: -6 * 3_600,
                     is_merge: false,
+                    ..Default::default()
                 },
             ],
-        );
-        let repo_b = (
-            "RepoB".to_string(),
-            PathBuf::from("/tmp/repo-b"),
-            vec![
+        };
+        let repo_b = PersonalRepoData {
+            name: "RepoB".to_string(),
+            path: PathBuf::from("/tmp/repo-b"),
+            primary_language: Some("TypeScript".to_string()),
+            entries: vec![
                 StatsCommitEntry {
                     id: "b1".into(),
                     author_name: "luis".into(),
@@ -761,6 +1056,7 @@ mod tests {
                     timestamp: day2,
                     tz_offset_secs: -6 * 3_600,
                     is_merge: false,
+                    ..Default::default()
                 },
                 StatsCommitEntry {
                     id: "b2".into(),
@@ -769,9 +1065,12 @@ mod tests {
                     timestamp: day3,
                     tz_offset_secs: -6 * 3_600,
                     is_merge: false,
+                    additions: 5,
+                    deletions: 1,
+                    languages: vec!["TypeScript".into()],
                 },
             ],
-        );
+        };
 
         let identity = vec!["luis@example.com".to_string(), "luis".to_string()];
         let report =
@@ -784,5 +1083,48 @@ mod tests {
         assert_eq!(report.longest_streak_days, 3);
         assert_eq!(report.by_repo[0].repo_name, "RepoB");
         assert_eq!(report.by_repo[0].commits, 2);
+        assert_eq!(report.total_additions, 15);
+        assert_eq!(report.total_deletions, 3);
+        assert_eq!(report.languages_by_commit[0].language, "TypeScript");
+        assert_eq!(report.languages_by_commit[0].count, 2);
+        assert_eq!(report.languages_by_repo.len(), 2);
+        assert_eq!(report.calendar.total(), 3);
+        // Calendar always starts on a Sunday.
+        assert_eq!((report.calendar.start_day + 4).rem_euclid(7), 0);
+    }
+
+    #[test]
+    fn parses_numstat_log_with_languages() {
+        let raw = "\x1eabc\x1fLuis\x1fluis@example.com\x1f1700000000 -0600\x1fp1\n\n12\t3\tsrc/App.vue\n4\t0\tsrc/{old => new}.ts\n-\t-\tlogo.png\n";
+        let parsed = parse_numstat_log(raw);
+        assert_eq!(parsed.len(), 1);
+        assert_eq!(parsed[0].additions, 16);
+        assert_eq!(parsed[0].deletions, 3);
+        assert_eq!(
+            parsed[0].languages,
+            vec!["Vue".to_string(), "TypeScript".to_string()]
+        );
+    }
+
+    #[test]
+    fn detects_primary_language_and_discovers_repos() {
+        let files = [
+            "src/a.ts",
+            "src/b.ts",
+            "src/c.vue",
+            "README.md",
+            "docs/x.md",
+        ];
+        assert_eq!(
+            primary_language_from_files(files).as_deref(),
+            Some("TypeScript")
+        );
+
+        let dir = tempfile::tempdir().expect("temp dir");
+        std::fs::create_dir_all(dir.path().join("work/app-one/.git")).unwrap();
+        std::fs::create_dir_all(dir.path().join("work/app-two/.git")).unwrap();
+        std::fs::create_dir_all(dir.path().join("node_modules/pkg/.git")).unwrap();
+        let repos = discover_git_repos(dir.path(), 4, 50);
+        assert_eq!(repos.len(), 2);
     }
 }

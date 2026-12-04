@@ -18,6 +18,9 @@ pub struct AppState {
     pub last_update_check_unix: Option<u64>,
     #[serde(default)]
     pub dismissed_update_version: Option<String>,
+    /// Folders scanned recursively to discover repositories for personal statistics.
+    #[serde(default)]
+    pub scan_roots: Vec<PathBuf>,
 }
 
 impl AppState {

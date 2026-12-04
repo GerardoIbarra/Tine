@@ -1,18 +1,19 @@
 use std::cell::{Cell, OnceCell, RefCell};
-use std::path::PathBuf;
 
 use gtk4::glib;
 use gtk4::pango;
 use gtk4::prelude::*;
 use gtk4::subclass::prelude::*;
+use libadwaita as adw;
+use libadwaita::prelude::*;
 use tine_core::{
-    compute_personal_stats, AppState, DateRangePreset, RepoHandle, StatsCommitEntry, StatsFilter,
+    calendar_weekly_curve, compute_personal_stats, AppState, ChartBucket, ContributionCalendar,
+    DateRangePreset, GithubProfile, PersonalRepoData, RepoHandle, StatsFilter,
 };
 
 use crate::repo_view::clear_list_box;
 use crate::stats_chart::StatsBarChart;
-
-type RepoEntries = (String, PathBuf, Vec<StatsCommitEntry>);
+use crate::stats_visuals::{ActivityCrossChart, ContributionHeatmap, DonutChart, SmoothAreaChart};
 
 mod imp {
     use super::*;
@@ -35,16 +36,54 @@ mod imp {
         #[template_child]
         pub repos_scanned_label: TemplateChild<gtk4::Label>,
         #[template_child]
+        pub clear_scans_button: TemplateChild<gtk4::Button>,
+        #[template_child]
         pub reset_button: TemplateChild<gtk4::Button>,
 
         #[template_child]
+        pub github_status_label: TemplateChild<gtk4::Label>,
+        #[template_child]
+        pub github_connect_button: TemplateChild<gtk4::Button>,
+        #[template_child]
+        pub github_disconnect_button: TemplateChild<gtk4::Button>,
+        #[template_child]
+        pub github_content_box: TemplateChild<gtk4::Box>,
+        #[template_child]
+        pub github_user_label: TemplateChild<gtk4::Label>,
+        #[template_child]
+        pub github_meta_label: TemplateChild<gtk4::Label>,
+        #[template_child]
+        pub github_totals_label: TemplateChild<gtk4::Label>,
+        #[template_child]
+        pub github_cross_host: TemplateChild<gtk4::Box>,
+
+        #[template_child]
         pub kpi_commits_label: TemplateChild<gtk4::Label>,
+        #[template_child]
+        pub kpi_lines_label: TemplateChild<gtk4::Label>,
         #[template_child]
         pub kpi_repos_label: TemplateChild<gtk4::Label>,
         #[template_child]
         pub kpi_days_label: TemplateChild<gtk4::Label>,
         #[template_child]
         pub kpi_streak_label: TemplateChild<gtk4::Label>,
+
+        #[template_child]
+        pub heatmap_title_label: TemplateChild<gtk4::Label>,
+        #[template_child]
+        pub source_toggle_box: TemplateChild<gtk4::Box>,
+        #[template_child]
+        pub source_local_button: TemplateChild<gtk4::ToggleButton>,
+        #[template_child]
+        pub source_github_button: TemplateChild<gtk4::ToggleButton>,
+        #[template_child]
+        pub heatmap_host: TemplateChild<gtk4::Box>,
+        #[template_child]
+        pub area_curve_host: TemplateChild<gtk4::Box>,
+        #[template_child]
+        pub lang_commit_host: TemplateChild<gtk4::Box>,
+        #[template_child]
+        pub lang_repo_host: TemplateChild<gtk4::Box>,
 
         #[template_child]
         pub timeline_title_label: TemplateChild<gtk4::Label>,
@@ -58,10 +97,19 @@ mod imp {
         pub repos_list: TemplateChild<gtk4::ListBox>,
 
         pub repo_handle: OnceCell<RepoHandle>,
+        pub github_cross_chart: OnceCell<ActivityCrossChart>,
+        pub heatmap_chart: OnceCell<ContributionHeatmap>,
+        pub area_curve_chart: OnceCell<SmoothAreaChart>,
+        pub lang_commit_chart: OnceCell<DonutChart>,
+        pub lang_repo_chart: OnceCell<DonutChart>,
         pub timeline_chart: OnceCell<StatsBarChart>,
         pub weekday_chart: OnceCell<StatsBarChart>,
         pub hour_chart: OnceCell<StatsBarChart>,
-        pub repos_data: RefCell<Vec<RepoEntries>>,
+
+        pub repos_data: RefCell<Vec<PersonalRepoData>>,
+        pub local_calendar: RefCell<ContributionCalendar>,
+        pub local_curve: RefCell<Vec<ChartBucket>>,
+        pub github_profile: RefCell<Option<GithubProfile>>,
         pub default_identity: RefCell<String>,
         pub updating_controls: Cell<bool>,
     }
@@ -105,7 +153,12 @@ impl TinePersonalStatsView {
         view
     }
 
-    pub fn apply_data(&self, default_identity: Vec<String>, repos: Vec<RepoEntries>) {
+    pub fn apply_data(
+        &self,
+        default_identity: Vec<String>,
+        repos: Vec<PersonalRepoData>,
+        scan_roots_count: usize,
+    ) {
         let imp = self.imp();
         let joined = default_identity.join(", ");
         imp.default_identity.replace(joined.clone());
@@ -117,20 +170,120 @@ impl TinePersonalStatsView {
         }
 
         let repo_count = repos.len();
-        imp.repos_scanned_label.set_label(&format!(
+        let mut status = format!(
             "{repo_count} {} analizados",
             if repo_count == 1 {
                 "repositorio"
             } else {
                 "repositorios"
             }
-        ));
+        );
+        if scan_roots_count > 0 {
+            status.push_str(&format!(
+                " ({scan_roots_count} {} escaneadas)",
+                if scan_roots_count == 1 {
+                    "carpeta"
+                } else {
+                    "carpetas"
+                }
+            ));
+        }
+        imp.repos_scanned_label.set_label(&status);
+        imp.clear_scans_button.set_visible(scan_roots_count > 0);
         imp.repos_data.replace(repos);
         self.recompute();
     }
 
+    pub fn apply_github_profile(&self, profile: GithubProfile) {
+        let imp = self.imp();
+        let display_name = match profile.name.as_deref() {
+            Some(name) if !name.is_empty() => format!("@{} — {name}", profile.login),
+            _ => format!("@{}", profile.login),
+        };
+        imp.github_user_label.set_label(&display_name);
+
+        let mut meta_parts = vec![format!("{} repos públicos", profile.public_repos)];
+        if !profile.created_at.is_empty() {
+            meta_parts.push(format!("Miembro desde {}", profile.created_at));
+        }
+        if let Some(ref loc) = profile.location {
+            meta_parts.push(loc.clone());
+        }
+        imp.github_meta_label.set_label(&meta_parts.join("  ·  "));
+
+        let mut totals = format!(
+            "{} contribuciones  ·  {} commits  ·  {} PRs  ·  {} reviews  ·  {} issues",
+            profile.total_contributions,
+            profile.commits,
+            profile.pull_requests,
+            profile.reviews,
+            profile.issues
+        );
+        if profile.restricted > 0 {
+            totals.push_str(&format!("  (+{} privadas)", profile.restricted));
+        }
+        imp.github_totals_label.set_label(&totals);
+
+        if let Some(cross) = imp.github_cross_chart.get() {
+            cross.set_permille(profile.activity_permille());
+        }
+
+        imp.github_status_label
+            .set_label(&format!("Conectado como @{}", profile.login));
+        imp.github_connect_button.set_label("Cambiar token…");
+        imp.github_disconnect_button.set_visible(true);
+        imp.github_content_box.set_visible(true);
+        imp.source_toggle_box.set_visible(true);
+
+        imp.github_profile.replace(Some(profile));
+        self.refresh_yearly_visuals();
+    }
+
+    pub fn apply_github_disconnected(&self) {
+        let imp = self.imp();
+        imp.github_profile.replace(None);
+        imp.github_status_label
+            .set_label("Sin conectar — opcional para PRs, reviews e issues");
+        imp.github_connect_button.set_label("Conectar token…");
+        imp.github_disconnect_button.set_visible(false);
+        imp.github_content_box.set_visible(false);
+        imp.source_toggle_box.set_visible(false);
+
+        imp.updating_controls.set(true);
+        imp.source_local_button.set_active(true);
+        imp.updating_controls.set(false);
+        self.refresh_yearly_visuals();
+    }
+
+    pub fn apply_github_error(&self, message: &str) {
+        let imp = self.imp();
+        imp.github_status_label
+            .set_label(&format!("Error: {message}"));
+        imp.github_connect_button.set_label("Conectar token…");
+    }
+
     fn setup_controls(&self) {
         let imp = self.imp();
+
+        let cross_chart = ActivityCrossChart::new();
+        imp.github_cross_host.append(&cross_chart);
+        let _ = imp.github_cross_chart.set(cross_chart);
+
+        let heatmap_chart = ContributionHeatmap::new();
+        imp.heatmap_host.append(&heatmap_chart);
+        let _ = imp.heatmap_chart.set(heatmap_chart);
+
+        let area_curve_chart = SmoothAreaChart::new();
+        imp.area_curve_host.append(&area_curve_chart);
+        let _ = imp.area_curve_chart.set(area_curve_chart);
+
+        let lang_commit_chart = DonutChart::new();
+        imp.lang_commit_host.append(&lang_commit_chart);
+        let _ = imp.lang_commit_chart.set(lang_commit_chart);
+
+        let lang_repo_chart = DonutChart::new();
+        imp.lang_repo_host.append(&lang_repo_chart);
+        let _ = imp.lang_repo_chart.set(lang_repo_chart);
 
         let timeline_chart = StatsBarChart::new();
         timeline_chart.set_bar_color(0.28, 0.58, 0.96);
@@ -213,6 +366,110 @@ impl TinePersonalStatsView {
                 view.recompute();
             }
         });
+
+        let view_weak = self.downgrade();
+        imp.github_connect_button.connect_clicked(move |_| {
+            if let Some(view) = view_weak.upgrade() {
+                view.prompt_github_token();
+            }
+        });
+
+        let view_weak = self.downgrade();
+        imp.github_disconnect_button.connect_clicked(move |_| {
+            if let Some(view) = view_weak.upgrade() {
+                if let Some(handle) = view.imp().repo_handle.get() {
+                    handle.clear_github_token();
+                }
+            }
+        });
+
+        let view_weak = self.downgrade();
+        imp.source_local_button.connect_toggled(move |_| {
+            if let Some(view) = view_weak.upgrade() {
+                if !view.imp().updating_controls.get() {
+                    view.refresh_yearly_visuals();
+                }
+            }
+        });
+    }
+
+    #[allow(deprecated)]
+    fn prompt_github_token(&self) {
+        let parent_win = self.root().and_then(|r| r.downcast::<gtk4::Window>().ok());
+        let dialog = adw::MessageDialog::builder()
+            .heading("Conectar con GitHub")
+            .body("Personal Access Token con scope read:user (y repo para contribuciones privadas). Se guarda solo para tu usuario (chmod 600).")
+            .modal(true)
+            .build();
+        if let Some(ref win) = parent_win {
+            dialog.set_transient_for(Some(win));
+        }
+
+        let entry = gtk4::PasswordEntry::builder()
+            .show_peek_icon(true)
+            .activates_default(true)
+            .placeholder_text("ghp_… o github_pat_…")
+            .build();
+        dialog.set_extra_child(Some(&entry));
+
+        dialog.add_response("cancel", "Cancelar");
+        dialog.add_response("ok", "Guardar y conectar");
+        dialog.set_response_appearance("ok", adw::ResponseAppearance::Suggested);
+        dialog.set_default_response(Some("ok"));
+        dialog.set_close_response("cancel");
+
+        let entry_clone = entry.clone();
+        let view_weak = self.downgrade();
+        dialog.connect_response(None, move |dlg, resp| {
+            if resp == "ok" {
+                let token = entry_clone.text().trim().to_string();
+                if !token.is_empty() {
+                    if let Some(view) = view_weak.upgrade() {
+                        view.imp()
+                            .github_status_label
+                            .set_label("Conectando con GitHub…");
+                        if let Some(handle) = view.imp().repo_handle.get() {
+                            handle.save_github_token(token);
+                        }
+                    }
+                }
+            }
+            dlg.close();
+        });
+
+        dialog.present();
+        entry.grab_focus();
+    }
+
+    fn refresh_yearly_visuals(&self) {
+        let imp = self.imp();
+        let use_github =
+            imp.source_github_button.is_active() && imp.github_profile.borrow().is_some();
+
+        if use_github {
+            if let Some(ref profile) = *imp.github_profile.borrow() {
+                imp.heatmap_title_label.set_label(&format!(
+                    "{} contribuciones en GitHub en el último año",
+                    profile.total_contributions
+                ));
+                if let Some(heatmap) = imp.heatmap_chart.get() {
+                    heatmap.set_calendar(profile.calendar.clone());
+                }
+                if let Some(area) = imp.area_curve_chart.get() {
+                    area.set_buckets(calendar_weekly_curve(&profile.calendar));
+                }
+            }
+        } else {
+            let cal = imp.local_calendar.borrow();
+            imp.heatmap_title_label
+                .set_label(&format!("{} commits locales en el último año", cal.total()));
+            if let Some(heatmap) = imp.heatmap_chart.get() {
+                heatmap.set_calendar(cal.clone());
+            }
+            if let Some(area) = imp.area_curve_chart.get() {
+                area.set_buckets(imp.local_curve.borrow().clone());
+            }
+        }
     }
 
     fn recompute(&self) {
@@ -251,6 +508,11 @@ impl TinePersonalStatsView {
 
         imp.kpi_commits_label
             .set_label(&report.total_commits.to_string());
+        imp.kpi_lines_label.set_label(&format!(
+            "+{} / -{}",
+            format_compact(report.total_additions),
+            format_compact(report.total_deletions)
+        ));
         imp.kpi_repos_label
             .set_label(&report.active_repos.to_string());
         imp.kpi_days_label
@@ -259,6 +521,17 @@ impl TinePersonalStatsView {
             "{} d / {} d",
             report.current_streak_days, report.longest_streak_days
         ));
+
+        imp.local_calendar.replace(report.calendar);
+        imp.local_curve.replace(report.yearly_curve);
+        self.refresh_yearly_visuals();
+
+        if let Some(chart) = imp.lang_commit_chart.get() {
+            chart.set_shares(report.languages_by_commit);
+        }
+        if let Some(chart) = imp.lang_repo_chart.get() {
+            chart.set_shares(report.languages_by_repo);
+        }
 
         imp.timeline_title_label.set_label(&report.timeline_title);
         if let Some(chart) = imp.timeline_chart.get() {
@@ -324,5 +597,15 @@ impl TinePersonalStatsView {
 
             imp.repos_list.append(&list_row);
         }
+    }
+}
+
+fn format_compact(n: u64) -> String {
+    if n >= 1_000_000 {
+        format!("{:.1}M", n as f64 / 1_000_000.0)
+    } else if n >= 1_000 {
+        format!("{:.1}k", n as f64 / 1_000.0)
+    } else {
+        n.to_string()
     }
 }

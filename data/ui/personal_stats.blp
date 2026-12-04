@@ -81,7 +81,7 @@ template $TinePersonalStatsView : Gtk.Box {
 
         Gtk.Box {
           orientation: horizontal;
-          spacing: 14;
+          spacing: 10;
 
           Gtk.CheckButton no_merges_check {
             label: "Excluir merges (--no-merges)";
@@ -89,15 +89,97 @@ template $TinePersonalStatsView : Gtk.Box {
           }
 
           Gtk.Label repos_scanned_label {
-            label: "Cargando repositorios…";
+            label: "Sin repositorios escaneados aún";
             hexpand: true;
             xalign: 0;
             styles ["caption", "dim-label"]
           }
 
+          Gtk.Button scan_folder_button {
+            label: "Escanear carpeta…";
+            action-name: "win.scan-repos-folder";
+          }
+
+          Gtk.Button clear_scans_button {
+            label: "Limpiar carpetas";
+            action-name: "win.clear-scan-roots";
+            visible: false;
+            styles ["flat"]
+          }
+
           Gtk.Button reset_button {
             label: "Limpiar filtros";
             styles ["flat"]
+          }
+        }
+      }
+
+      Gtk.Box {
+        orientation: vertical;
+        spacing: 10;
+        styles ["card", "stats-card"]
+
+        Gtk.Box {
+          orientation: horizontal;
+          spacing: 10;
+
+          Gtk.Label {
+            label: "GitHub (último año)";
+            styles ["heading"]
+          }
+
+          Gtk.Label github_status_label {
+            label: "Sin conectar — opcional para PRs, reviews e issues";
+            xalign: 0;
+            hexpand: true;
+            ellipsize: end;
+            styles ["caption", "dim-label"]
+          }
+
+          Gtk.Button github_connect_button {
+            label: "Conectar token…";
+          }
+
+          Gtk.Button github_disconnect_button {
+            label: "Desconectar";
+            visible: false;
+            styles ["flat"]
+          }
+        }
+
+        Gtk.Box github_content_box {
+          orientation: horizontal;
+          spacing: 16;
+          visible: false;
+
+          Gtk.Box {
+            orientation: vertical;
+            spacing: 6;
+            valign: center;
+            hexpand: true;
+
+            Gtk.Label github_user_label {
+              label: "";
+              xalign: 0;
+              styles ["title-4"]
+            }
+
+            Gtk.Label github_meta_label {
+              label: "";
+              xalign: 0;
+              wrap: true;
+              styles ["caption", "dim-label"]
+            }
+
+            Gtk.Label github_totals_label {
+              label: "";
+              xalign: 0;
+              wrap: true;
+            }
+          }
+
+          Gtk.Box github_cross_host {
+            orientation: vertical;
           }
         }
       }
@@ -131,7 +213,25 @@ template $TinePersonalStatsView : Gtk.Box {
           styles ["card", "stats-card"]
 
           Gtk.Label {
-            label: "Repositorios activos";
+            label: "Líneas (+/-)";
+            xalign: 0;
+            styles ["caption", "dim-label"]
+          }
+
+          Gtk.Label kpi_lines_label {
+            label: "—";
+            xalign: 0;
+            styles ["title-2"]
+          }
+        }
+
+        Gtk.Box {
+          orientation: vertical;
+          spacing: 2;
+          styles ["card", "stats-card"]
+
+          Gtk.Label {
+            label: "Repos activos";
             xalign: 0;
             styles ["caption", "dim-label"]
           }
@@ -176,6 +276,102 @@ template $TinePersonalStatsView : Gtk.Box {
             label: "—";
             xalign: 0;
             styles ["title-2"]
+          }
+        }
+      }
+
+      Gtk.Box {
+        orientation: vertical;
+        spacing: 8;
+        styles ["card", "stats-card"]
+
+        Gtk.Box {
+          orientation: horizontal;
+          spacing: 10;
+
+          Gtk.Label heatmap_title_label {
+            label: "Contribuciones en el último año";
+            xalign: 0;
+            hexpand: true;
+            styles ["heading"]
+          }
+
+          Gtk.Box source_toggle_box {
+            orientation: horizontal;
+            visible: false;
+            styles ["linked"]
+
+            Gtk.ToggleButton source_local_button {
+              label: "Local";
+              active: true;
+            }
+
+            Gtk.ToggleButton source_github_button {
+              label: "GitHub";
+              group: source_local_button;
+            }
+          }
+        }
+
+        Gtk.Box heatmap_host {
+          orientation: vertical;
+          hexpand: true;
+        }
+      }
+
+      Gtk.Box {
+        orientation: vertical;
+        spacing: 8;
+        styles ["card", "stats-card"]
+
+        Gtk.Label {
+          label: "Curva anual de contribuciones";
+          xalign: 0;
+          styles ["heading"]
+        }
+
+        Gtk.Box area_curve_host {
+          orientation: vertical;
+          hexpand: true;
+        }
+      }
+
+      Gtk.Box {
+        orientation: horizontal;
+        homogeneous: true;
+        spacing: 12;
+
+        Gtk.Box {
+          orientation: vertical;
+          spacing: 8;
+          styles ["card", "stats-card"]
+
+          Gtk.Label {
+            label: "Top lenguajes por commit";
+            xalign: 0;
+            styles ["heading"]
+          }
+
+          Gtk.Box lang_commit_host {
+            orientation: vertical;
+            hexpand: true;
+          }
+        }
+
+        Gtk.Box {
+          orientation: vertical;
+          spacing: 8;
+          styles ["card", "stats-card"]
+
+          Gtk.Label {
+            label: "Top lenguajes por repo";
+            xalign: 0;
+            styles ["heading"]
+          }
+
+          Gtk.Box lang_repo_host {
+            orientation: vertical;
+            hexpand: true;
           }
         }
       }

@@ -24,6 +24,9 @@ pub enum CoreError {
     #[error("error al comprobar o aplicar actualización: {0}")]
     Update(String),
 
+    #[error("GitHub: {0}")]
+    GitHub(String),
+
     #[error("error de E/S: {0}")]
     Io(#[from] std::io::Error),
 }
