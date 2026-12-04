@@ -13,7 +13,7 @@ fn main() {
     let ui_out_dir = out_dir.join("ui");
     fs::create_dir_all(&ui_out_dir).expect("failed to create OUT_DIR/ui");
 
-    let blp_files = ["ui/window.blp"];
+    let blp_files = ["ui/window.blp", "ui/repo_view.blp"];
 
     println!(
         "cargo:rerun-if-changed={}",

@@ -13,8 +13,8 @@ use crate::updater::{check_for_updates, download_and_apply_update, UpdateInfo, C
 #[derive(Debug, Clone)]
 pub enum RepoCommand {
     OpenRepo { path: PathBuf },
-    Refresh,
-    LoadCommitDetail { commit_id: String },
+    Refresh { path: PathBuf },
+    LoadCommitDetail { path: PathBuf, commit_id: String },
     LoadAvatars { emails: Vec<String> },
     CheckUpdates { force: bool },
     InstallUpdate(UpdateInfo),
@@ -25,11 +25,20 @@ pub enum RepoCommand {
 #[derive(Debug, Clone)]
 pub enum RepoEvent {
     RepoLoaded(RepoSnapshot),
-    CommitDetailLoaded(CommitDetail),
-    AvatarLoaded { email: String, bytes: Vec<u8> },
+    CommitDetailLoaded {
+        repo_path: PathBuf,
+        detail: CommitDetail,
+    },
+    AvatarLoaded {
+        email: String,
+        bytes: Vec<u8>,
+    },
     UpdateAvailable(UpdateInfo),
     UpdateUpToDate,
-    UpdateInstalled { exe_path: PathBuf, version: String },
+    UpdateInstalled {
+        exe_path: PathBuf,
+        version: String,
+    },
     Error(String),
 }
 
@@ -50,12 +59,12 @@ impl RepoHandle {
         self.send(RepoCommand::OpenRepo { path });
     }
 
-    pub fn refresh(&self) {
-        self.send(RepoCommand::Refresh);
+    pub fn refresh(&self, path: PathBuf) {
+        self.send(RepoCommand::Refresh { path });
     }
 
-    pub fn load_commit_detail(&self, commit_id: String) {
-        self.send(RepoCommand::LoadCommitDetail { commit_id });
+    pub fn load_commit_detail(&self, path: PathBuf, commit_id: String) {
+        self.send(RepoCommand::LoadCommitDetail { path, commit_id });
     }
 
     pub fn load_avatars(&self, emails: Vec<String>) {
@@ -116,40 +125,31 @@ impl RepoService {
 
 async fn run_loop(cmd_rx: Receiver<RepoCommand>, evt_tx: Sender<RepoEvent>) {
     let cli = GitCliRunner::new();
-    let mut current_path: Option<PathBuf> = None;
 
     while let Ok(cmd) = cmd_rx.recv().await {
         match cmd {
-            RepoCommand::OpenRepo { path } => match load_snapshot(path).await {
-                Ok(snapshot) => {
-                    current_path = Some(snapshot.summary.root_path.clone());
-                    let _ = evt_tx.send(RepoEvent::RepoLoaded(snapshot)).await;
-                }
-                Err(msg) => {
-                    let _ = evt_tx.send(RepoEvent::Error(msg)).await;
-                }
-            },
-            RepoCommand::Refresh => {
-                if let Some(path) = current_path.clone() {
-                    match load_snapshot(path).await {
-                        Ok(snapshot) => {
-                            let _ = evt_tx.send(RepoEvent::RepoLoaded(snapshot)).await;
-                        }
-                        Err(msg) => {
-                            let _ = evt_tx.send(RepoEvent::Error(msg)).await;
-                        }
+            RepoCommand::OpenRepo { path } | RepoCommand::Refresh { path } => {
+                match load_snapshot(path).await {
+                    Ok(snapshot) => {
+                        let _ = evt_tx.send(RepoEvent::RepoLoaded(snapshot)).await;
+                    }
+                    Err(msg) => {
+                        let _ = evt_tx.send(RepoEvent::Error(msg)).await;
                     }
                 }
             }
-            RepoCommand::LoadCommitDetail { commit_id } => {
-                if let Some(ref root) = current_path {
-                    match cli.commit_detail(root, &commit_id).await {
-                        Ok(detail) => {
-                            let _ = evt_tx.send(RepoEvent::CommitDetailLoaded(detail)).await;
-                        }
-                        Err(err) => {
-                            let _ = evt_tx.send(RepoEvent::Error(err.to_string())).await;
-                        }
+            RepoCommand::LoadCommitDetail { path, commit_id } => {
+                match cli.commit_detail(&path, &commit_id).await {
+                    Ok(detail) => {
+                        let _ = evt_tx
+                            .send(RepoEvent::CommitDetailLoaded {
+                                repo_path: path,
+                                detail,
+                            })
+                            .await;
+                    }
+                    Err(err) => {
+                        let _ = evt_tx.send(RepoEvent::Error(err.to_string())).await;
                     }
                 }
             }

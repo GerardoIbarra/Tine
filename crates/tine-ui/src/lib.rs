@@ -1,4 +1,5 @@
 mod graph_cell;
+mod repo_view;
 pub mod window;
 
 use std::path::PathBuf;
@@ -39,7 +40,8 @@ pub fn run(initial_repo: Option<PathBuf>) -> ExitCode {
 
     let app = adw::Application::builder().application_id(APP_ID).build();
 
-    app.set_accels_for_action("win.open-repo", &["<Control>o"]);
+    app.set_accels_for_action("win.open-repo", &["<Control>o", "<Control>t"]);
+    app.set_accels_for_action("win.close-tab", &["<Control>w"]);
     app.set_accels_for_action("win.refresh", &["<Control>r", "F5"]);
     app.set_accels_for_action("app.quit", &["<Control>q"]);
 

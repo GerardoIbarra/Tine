@@ -1,0 +1,223 @@
+using Gtk 4.0;
+using Adw 1;
+
+template $TineRepoView : Gtk.Box {
+  orientation: vertical;
+  hexpand: true;
+  vexpand: true;
+
+  Gtk.Paned content_paned {
+    position: 250;
+    vexpand: true;
+    hexpand: true;
+    shrink-start-child: false;
+    shrink-end-child: false;
+
+    start-child: Gtk.Box sidebar_box {
+      orientation: vertical;
+      spacing: 8;
+      margin-top: 8;
+      margin-bottom: 8;
+      margin-start: 8;
+      margin-end: 8;
+
+      Gtk.Box {
+        orientation: horizontal;
+        spacing: 6;
+
+        Gtk.Label commits_count_label {
+          label: "All Commits";
+          xalign: 0;
+          hexpand: true;
+          styles ["heading"]
+        }
+      }
+
+      Gtk.SearchEntry ref_filter_entry {
+        placeholder-text: "Filtrar ramas y tags…";
+      }
+
+      Gtk.ScrolledWindow {
+        vexpand: true;
+        hscrollbar-policy: never;
+
+        child: Gtk.Box {
+          orientation: vertical;
+          spacing: 10;
+
+          Gtk.Expander {
+            label: "Branches";
+            expanded: true;
+
+            child: Gtk.ListBox branches_list {
+              selection-mode: none;
+              styles ["navigation-sidebar"]
+            };
+          }
+
+          Gtk.Expander {
+            label: "Remotes";
+            expanded: true;
+
+            child: Gtk.ListBox remotes_list {
+              selection-mode: none;
+              styles ["navigation-sidebar"]
+            };
+          }
+
+          Gtk.Expander {
+            label: "Tags";
+            expanded: false;
+
+            child: Gtk.ListBox tags_list {
+              selection-mode: none;
+              styles ["navigation-sidebar"]
+            };
+          }
+        };
+      }
+    };
+
+    end-child: Gtk.Paned repo_vertical_paned {
+      orientation: vertical;
+      position: 380;
+      shrink-start-child: false;
+      shrink-end-child: false;
+
+      start-child: Gtk.ScrolledWindow {
+        vexpand: true;
+        hexpand: true;
+
+        child: Gtk.ListView commits_list_view {
+          single-click-activate: false;
+          styles ["commits-list"]
+        };
+      };
+
+      end-child: Gtk.Box inspector_box {
+        orientation: vertical;
+
+        Gtk.Box {
+          orientation: horizontal;
+          spacing: 8;
+          margin-top: 6;
+          margin-bottom: 6;
+          margin-start: 10;
+          margin-end: 10;
+
+          Gtk.StackSwitcher inspector_switcher {
+            stack: inspector_stack;
+          }
+        }
+
+        Gtk.Separator {}
+
+        Gtk.Stack inspector_stack {
+          vexpand: true;
+          hexpand: true;
+
+          Gtk.StackPage {
+            name: "commit";
+            title: "Commit";
+            child: Gtk.ScrolledWindow {
+              vexpand: true;
+
+              child: Gtk.Box {
+                orientation: vertical;
+                spacing: 12;
+                margin-top: 12;
+                margin-bottom: 12;
+                margin-start: 14;
+                margin-end: 14;
+
+                Gtk.Label detail_summary_label {
+                  label: "Selecciona un commit";
+                  xalign: 0;
+                  wrap: true;
+                  selectable: true;
+                  styles ["title-4"]
+                }
+
+                Gtk.Box {
+                  orientation: horizontal;
+                  spacing: 12;
+                  valign: center;
+
+                  Adw.Avatar detail_author_avatar {
+                    size: 38;
+                    show-initials: true;
+                    text: "";
+                  }
+
+                  Gtk.Box {
+                    orientation: vertical;
+                    spacing: 3;
+                    hexpand: true;
+
+                    Gtk.Label detail_author_label {
+                      label: "";
+                      xalign: 0;
+                      selectable: true;
+                      styles ["caption"]
+                    }
+
+                    Gtk.Label detail_sha_label {
+                      label: "";
+                      xalign: 0;
+                      selectable: true;
+                      styles ["caption", "dim-label", "commit-sha"]
+                    }
+
+                    Gtk.Label detail_parents_label {
+                      label: "";
+                      xalign: 0;
+                      selectable: true;
+                      styles ["caption", "dim-label", "commit-sha"]
+                    }
+                  }
+                }
+
+                Gtk.Label detail_body_label {
+                  label: "";
+                  xalign: 0;
+                  wrap: true;
+                  selectable: true;
+                }
+
+                Gtk.Label {
+                  label: "Archivos modificados";
+                  xalign: 0;
+                  styles ["heading"]
+                }
+
+                Gtk.ListBox changed_files_list {
+                  selection-mode: none;
+                  styles ["boxed-list"]
+                }
+              };
+            };
+          }
+
+          Gtk.StackPage {
+            name: "changes";
+            title: "Changes";
+            child: Gtk.ScrolledWindow {
+              vexpand: true;
+              hexpand: true;
+
+              child: Gtk.TextView diff_text_view {
+                editable: false;
+                monospace: true;
+                left-margin: 12;
+                right-margin: 12;
+                top-margin: 10;
+                bottom-margin: 10;
+                styles ["diff-view"]
+              };
+            };
+          }
+        }
+      };
+    };
+  }
+}
