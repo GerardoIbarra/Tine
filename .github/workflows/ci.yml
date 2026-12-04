@@ -1,0 +1,74 @@
+name: CI (Debian 12)
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  debian12-build-and-test:
+    name: Rust + GTK4/Adw (Debian 12 Bookworm)
+    runs-on: ubuntu-latest
+    container:
+      image: rust:1-bookworm
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install Debian 12 GTK4 / Libadwaita / Blueprint dependencies
+        run: |
+          apt-get update
+          apt-get install -y --no-install-recommends \
+            pkg-config \
+            libssl-dev \
+            libgtk-4-dev \
+            libadwaita-1-dev \
+            libgtksourceview-5-dev \
+            libglib2.0-dev-bin \
+            meson \
+            ninja-build \
+            python3-gi \
+            gir1.2-gtk-4.0 \
+            gir1.2-adw-1
+          rm -rf /var/lib/apt/lists/*
+
+      - name: Install blueprint-compiler (v0.14.0)
+        run: |
+          git clone --depth 1 --branch v0.14.0 \
+            https://gitlab.gnome.org/jwestman/blueprint-compiler.git /tmp/blueprint-compiler
+          meson setup /tmp/blueprint-compiler/_build /tmp/blueprint-compiler --prefix=/usr/local
+          ninja -C /tmp/blueprint-compiler/_build install
+          rm -rf /tmp/blueprint-compiler
+          blueprint-compiler --version
+
+      - name: Ensure rustfmt and clippy are installed
+        run: rustup component add rustfmt clippy
+
+      - name: Cache Cargo registry & target
+        uses: actions/cache@v4
+        with:
+          path: |
+            /usr/local/cargo/registry/index
+            /usr/local/cargo/registry/cache
+            /usr/local/cargo/git/db
+            target
+          key: debian12-cargo-${{ hashFiles('**/Cargo.toml') }}
+          restore-keys: |
+            debian12-cargo-
+
+      - name: Check formatting
+        run: cargo fmt --all -- --check
+
+      - name: Run tine-core unit tests
+        run: cargo test -p tine-core
+
+      - name: Run Clippy across workspace
+        run: cargo clippy --workspace --all-targets -- -D warnings
+
+      - name: Build tine-app binary
+        run: cargo build -p tine-app
