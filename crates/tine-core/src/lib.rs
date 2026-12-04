@@ -10,6 +10,9 @@ pub mod watcher;
 
 pub use error::{CoreError, Result};
 pub use git::reader::GitReader;
-pub use model::RepoSummary;
+pub use model::{
+    ChangedFile, CommitDetail, CommitSummary, FileChangeStatus, RefInfo, RefKind, RepoSnapshot,
+    RepoSummary,
+};
 pub use service::{RepoCommand, RepoEvent, RepoHandle, RepoService};
 pub use state::AppState;

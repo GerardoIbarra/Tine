@@ -19,6 +19,13 @@ fn main() {
         "cargo:rerun-if-changed={}",
         data_dir.join("resources.gresource.xml").display()
     );
+    println!(
+        "cargo:rerun-if-changed={}",
+        data_dir.join("style.css").display()
+    );
+
+    fs::copy(data_dir.join("style.css"), out_dir.join("style.css"))
+        .expect("failed to copy style.css into OUT_DIR");
 
     for rel in blp_files {
         let src = data_dir.join(rel);

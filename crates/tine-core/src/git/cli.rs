@@ -1,8 +1,11 @@
+use std::path::Path;
+
 use tokio::process::Command;
 
 use crate::error::{CoreError, Result};
+use crate::model::{ChangedFile, CommitDetail, FileChangeStatus};
 
-/// Wrapper around the system `git` binary for write & network operations.
+/// Wrapper around the system `git` binary for write, network, and patch operations.
 ///
 /// Using the system `git` CLI guarantees automatic compatibility with `ssh-agent`,
 /// GPG signing, credential helpers, hooks, and the user's `.gitconfig`.
@@ -22,5 +25,99 @@ impl GitCliRunner {
             return Err(CoreError::GitCli(stderr.trim().to_string()));
         }
         Ok(String::from_utf8_lossy(&output.stdout).trim().to_string())
+    }
+
+    /// Load changed files (`--name-status`) and unified diff (`--patch`) for a commit.
+    pub async fn commit_detail(&self, repo_root: &Path, commit_id: &str) -> Result<CommitDetail> {
+        let files_out = Command::new("git")
+            .current_dir(repo_root)
+            .args([
+                "show",
+                "--no-color",
+                "--format=",
+                "--name-status",
+                "--first-parent",
+                "-M",
+                commit_id,
+            ])
+            .output()
+            .await?;
+
+        if !files_out.status.success() {
+            let stderr = String::from_utf8_lossy(&files_out.stderr);
+            return Err(CoreError::GitCli(stderr.trim().to_string()));
+        }
+
+        let files = parse_name_status(&String::from_utf8_lossy(&files_out.stdout));
+
+        let diff_out = Command::new("git")
+            .current_dir(repo_root)
+            .args([
+                "show",
+                "--no-color",
+                "--format=",
+                "--patch",
+                "--first-parent",
+                "-M",
+                commit_id,
+            ])
+            .output()
+            .await?;
+
+        if !diff_out.status.success() {
+            let stderr = String::from_utf8_lossy(&diff_out.stderr);
+            return Err(CoreError::GitCli(stderr.trim().to_string()));
+        }
+
+        let diff = String::from_utf8_lossy(&diff_out.stdout).into_owned();
+
+        Ok(CommitDetail {
+            commit_id: commit_id.to_string(),
+            files,
+            diff,
+        })
+    }
+}
+
+fn parse_name_status(output: &str) -> Vec<ChangedFile> {
+    let mut files = Vec::new();
+    for line in output.lines() {
+        let trimmed = line.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        let mut parts = trimmed.split('\t');
+        let Some(code) = parts.next() else {
+            continue;
+        };
+        let path = match (parts.next(), parts.next()) {
+            (Some(old_path), Some(new_path)) => format!("{old_path} -> {new_path}"),
+            (Some(single), None) => single.to_string(),
+            _ => continue,
+        };
+        files.push(ChangedFile {
+            status: FileChangeStatus::from_git_code(code),
+            path,
+        });
+    }
+    files
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parses_git_name_status_lines() {
+        let sample = "A\tsrc/main.rs\nM\tREADME.md\nR100\told.rs\tnew.rs\nD\tlegacy.txt\n";
+        let files = parse_name_status(sample);
+
+        assert_eq!(files.len(), 4);
+        assert_eq!(files[0].status, FileChangeStatus::Added);
+        assert_eq!(files[0].path, "src/main.rs");
+        assert_eq!(files[1].status, FileChangeStatus::Modified);
+        assert_eq!(files[2].status, FileChangeStatus::Renamed);
+        assert_eq!(files[2].path, "old.rs -> new.rs");
+        assert_eq!(files[3].status, FileChangeStatus::Deleted);
     }
 }

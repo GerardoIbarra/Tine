@@ -1,0 +1,62 @@
+.ref-pill {
+  padding: 1px 6px;
+  border-radius: 4px;
+  font-size: 0.8em;
+  font-weight: 600;
+}
+
+.ref-local {
+  background-color: alpha(@accent_bg_color, 0.22);
+  color: @accent_color;
+}
+
+.ref-remote {
+  background-color: alpha(@warning_color, 0.2);
+  color: @warning_color;
+}
+
+.ref-tag {
+  background-color: alpha(@success_color, 0.2);
+  color: @success_color;
+}
+
+.status-badge {
+  padding: 1px 6px;
+  border-radius: 4px;
+  font-family: monospace;
+  font-weight: 700;
+  font-size: 0.85em;
+}
+
+.status-added {
+  background-color: alpha(@success_color, 0.2);
+  color: @success_color;
+}
+
+.status-modified {
+  background-color: alpha(@warning_color, 0.2);
+  color: @warning_color;
+}
+
+.status-deleted {
+  background-color: alpha(@error_color, 0.2);
+  color: @error_color;
+}
+
+.status-renamed {
+  background-color: alpha(@accent_bg_color, 0.2);
+  color: @accent_color;
+}
+
+.commit-row {
+  padding: 4px 10px;
+}
+
+.commit-sha {
+  font-family: monospace;
+}
+
+.diff-view {
+  font-family: monospace;
+  font-size: 0.92em;
+}

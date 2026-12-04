@@ -3,12 +3,16 @@ use std::path::PathBuf;
 
 use gtk4::gio;
 use gtk4::glib;
+use gtk4::pango;
 use gtk4::prelude::*;
 use gtk4::subclass::prelude::*;
 use libadwaita as adw;
 use libadwaita::prelude::*;
 use libadwaita::subclass::prelude::*;
-use tine_core::{AppState, RepoEvent, RepoHandle, RepoService, RepoSummary};
+use tine_core::{
+    AppState, CommitDetail, CommitSummary, FileChangeStatus, RefInfo, RefKind, RepoEvent,
+    RepoHandle, RepoService, RepoSnapshot,
+};
 
 mod imp {
     use super::*;
@@ -28,13 +32,40 @@ mod imp {
         pub recent_repos_box: TemplateChild<gtk4::Box>,
         #[template_child]
         pub recent_repos_list: TemplateChild<gtk4::ListBox>,
+
         #[template_child]
-        pub repo_branch_label: TemplateChild<gtk4::Label>,
+        pub commits_count_label: TemplateChild<gtk4::Label>,
         #[template_child]
-        pub repo_placeholder: TemplateChild<adw::StatusPage>,
+        pub ref_filter_entry: TemplateChild<gtk4::SearchEntry>,
+        #[template_child]
+        pub branches_list: TemplateChild<gtk4::ListBox>,
+        #[template_child]
+        pub remotes_list: TemplateChild<gtk4::ListBox>,
+        #[template_child]
+        pub tags_list: TemplateChild<gtk4::ListBox>,
+
+        #[template_child]
+        pub commits_list_view: TemplateChild<gtk4::ListView>,
+        #[template_child]
+        pub detail_summary_label: TemplateChild<gtk4::Label>,
+        #[template_child]
+        pub detail_author_label: TemplateChild<gtk4::Label>,
+        #[template_child]
+        pub detail_sha_label: TemplateChild<gtk4::Label>,
+        #[template_child]
+        pub detail_parents_label: TemplateChild<gtk4::Label>,
+        #[template_child]
+        pub detail_body_label: TemplateChild<gtk4::Label>,
+        #[template_child]
+        pub changed_files_list: TemplateChild<gtk4::ListBox>,
+        #[template_child]
+        pub diff_text_view: TemplateChild<gtk4::TextView>,
 
         pub repo_handle: OnceCell<RepoHandle>,
+        pub commits_store: OnceCell<gio::ListStore>,
         pub app_state: RefCell<AppState>,
+        pub all_refs: RefCell<Vec<RefInfo>>,
+        pub selected_commit_id: RefCell<Option<String>>,
 
         #[allow(deprecated)]
         pub file_chooser: RefCell<Option<gtk4::FileChooserNative>>,
@@ -60,6 +91,8 @@ mod imp {
             self.parent_constructed();
             let obj = self.obj();
             obj.setup_actions();
+            obj.setup_commits_list();
+            obj.setup_ref_filter();
             obj.setup_service();
             obj.load_recent_repos();
         }
@@ -114,6 +147,116 @@ impl TineWindow {
         self.add_action(&refresh_action);
     }
 
+    fn setup_commits_list(&self) {
+        let store = gio::ListStore::new::<glib::BoxedAnyObject>();
+        let selection = gtk4::SingleSelection::new(Some(store.clone()));
+
+        let factory = gtk4::SignalListItemFactory::new();
+        factory.connect_setup(|_, list_item| {
+            let Some(item) = list_item.downcast_ref::<gtk4::ListItem>() else {
+                return;
+            };
+
+            let row = gtk4::Box::new(gtk4::Orientation::Horizontal, 8);
+            row.add_css_class("commit-row");
+
+            let refs_box = gtk4::Box::new(gtk4::Orientation::Horizontal, 4);
+            let summary = gtk4::Label::builder()
+                .xalign(0.0)
+                .hexpand(true)
+                .ellipsize(pango::EllipsizeMode::End)
+                .build();
+            let author = gtk4::Label::builder()
+                .xalign(1.0)
+                .ellipsize(pango::EllipsizeMode::End)
+                .width_chars(16)
+                .build();
+            author.add_css_class("caption");
+            author.add_css_class("dim-label");
+
+            let sha = gtk4::Label::builder().xalign(1.0).width_chars(7).build();
+            sha.add_css_class("caption");
+            sha.add_css_class("dim-label");
+            sha.add_css_class("commit-sha");
+
+            row.append(&refs_box);
+            row.append(&summary);
+            row.append(&author);
+            row.append(&sha);
+
+            item.set_child(Some(&row));
+        });
+
+        factory.connect_bind(|_, list_item| {
+            let Some(item) = list_item.downcast_ref::<gtk4::ListItem>() else {
+                return;
+            };
+            let Some(boxed) = item.item().and_downcast::<glib::BoxedAnyObject>() else {
+                return;
+            };
+            let Some(row) = item.child().and_downcast::<gtk4::Box>() else {
+                return;
+            };
+
+            let commit = boxed.borrow::<CommitSummary>();
+
+            let Some(refs_box) = row.first_child().and_downcast::<gtk4::Box>() else {
+                return;
+            };
+            while let Some(child) = refs_box.first_child() {
+                refs_box.remove(&child);
+            }
+            for r in &commit.refs {
+                let pill = gtk4::Label::new(Some(&r.name));
+                pill.add_css_class("ref-pill");
+                match r.kind {
+                    RefKind::LocalBranch => pill.add_css_class("ref-local"),
+                    RefKind::RemoteBranch => pill.add_css_class("ref-remote"),
+                    RefKind::Tag => pill.add_css_class("ref-tag"),
+                }
+                refs_box.append(&pill);
+            }
+
+            if let Some(summary) = refs_box.next_sibling().and_downcast::<gtk4::Label>() {
+                summary.set_label(&commit.summary);
+                if let Some(author) = summary.next_sibling().and_downcast::<gtk4::Label>() {
+                    author.set_label(&commit.author_name);
+                    if let Some(sha) = author.next_sibling().and_downcast::<gtk4::Label>() {
+                        sha.set_label(&commit.short_id);
+                    }
+                }
+            }
+        });
+
+        let win_weak = self.downgrade();
+        selection.connect_selected_item_notify(move |sel| {
+            let Some(win) = win_weak.upgrade() else {
+                return;
+            };
+            let Some(boxed) = sel.selected_item().and_downcast::<glib::BoxedAnyObject>() else {
+                return;
+            };
+            let commit = boxed.borrow::<CommitSummary>().clone();
+            win.select_commit(commit);
+        });
+
+        let imp = self.imp();
+        imp.commits_list_view.set_model(Some(&selection));
+        imp.commits_list_view.set_factory(Some(&factory));
+        let _ = imp.commits_store.set(store);
+    }
+
+    fn setup_ref_filter(&self) {
+        let win_weak = self.downgrade();
+        self.imp()
+            .ref_filter_entry
+            .connect_search_changed(move |_| {
+                if let Some(win) = win_weak.upgrade() {
+                    win.rebuild_sidebar_refs();
+                }
+            });
+    }
+
     fn setup_service(&self) {
         let (handle, evt_rx) = RepoService::spawn();
         let _ = self.imp().repo_handle.set(handle);
@@ -137,11 +280,7 @@ impl TineWindow {
 
     fn rebuild_recent_repos_list(&self) {
         let imp = self.imp();
-        let list = &imp.recent_repos_list;
-
-        while let Some(child) = list.first_child() {
-            list.remove(&child);
-        }
+        clear_list_box(&imp.recent_repos_list);
 
         let recent_repos = imp.app_state.borrow().recent_repos.clone();
         imp.recent_repos_box.set_visible(!recent_repos.is_empty());
@@ -167,7 +306,46 @@ impl TineWindow {
                 }
             });
 
-            list.append(&row);
+            imp.recent_repos_list.append(&row);
+        }
+    }
+
+    fn rebuild_sidebar_refs(&self) {
+        let imp = self.imp();
+        let query = imp.ref_filter_entry.text().to_lowercase();
+
+        clear_list_box(&imp.branches_list);
+        clear_list_box(&imp.remotes_list);
+        clear_list_box(&imp.tags_list);
+
+        for r in imp.all_refs.borrow().iter() {
+            if !query.is_empty() && !r.name.to_lowercase().contains(&query) {
+                continue;
+            }
+
+            let label_text = if r.is_head {
+                format!("✓ {}", r.name)
+            } else {
+                r.name.clone()
+            };
+            let label = gtk4::Label::builder()
+                .label(&label_text)
+                .xalign(0.0)
+                .ellipsize(pango::EllipsizeMode::End)
+                .margin_top(4)
+                .margin_bottom(4)
+                .margin_start(8)
+                .margin_end(8)
+                .build();
+            if r.is_head {
+                label.add_css_class("heading");
+            }
+
+            match r.kind {
+                RefKind::LocalBranch => imp.branches_list.append(&label),
+                RefKind::RemoteBranch => imp.remotes_list.append(&label),
+                RefKind::Tag => imp.tags_list.append(&label),
+            }
         }
     }
 
@@ -210,16 +388,19 @@ impl TineWindow {
 
     fn handle_repo_event(&self, event: RepoEvent) {
         match event {
-            RepoEvent::RepoOpened(summary) => {
+            RepoEvent::RepoLoaded(snapshot) => {
                 {
                     let mut state = self.imp().app_state.borrow_mut();
-                    state.record_repo(summary.root_path.clone());
+                    state.record_repo(snapshot.summary.root_path.clone());
                     if let Err(err) = state.save() {
                         tracing::warn!(%err, "failed to persist AppState");
                     }
                 }
                 self.rebuild_recent_repos_list();
-                self.apply_repo_summary(&summary);
+                self.apply_repo_snapshot(snapshot);
+            }
+            RepoEvent::CommitDetailLoaded(detail) => {
+                self.apply_commit_detail(detail);
             }
             RepoEvent::Error(msg) => {
                 tracing::warn!(%msg, "repo service reported an error");
@@ -228,28 +409,129 @@ impl TineWindow {
         }
     }
 
-    fn apply_repo_summary(&self, summary: &RepoSummary) {
+    fn apply_repo_snapshot(&self, snapshot: RepoSnapshot) {
         let imp = self.imp();
-        let path_str = summary.root_path.display().to_string();
-
-        imp.window_title.set_title(&summary.name);
-        imp.window_title.set_subtitle(&path_str);
-        imp.refresh_button.set_sensitive(true);
-
-        let branch_text = match &summary.head_branch {
-            Some(branch) => format!("HEAD: {branch}"),
-            None => "HEAD: detached / sin commits".to_string(),
+        let subtitle = match &snapshot.summary.head_branch {
+            Some(branch) => format!("{} — {}", branch, snapshot.summary.root_path.display()),
+            None => snapshot.summary.root_path.display().to_string(),
         };
-        imp.repo_branch_label.set_label(&branch_text);
-        imp.repo_placeholder.set_title(&summary.name);
-        imp.repo_placeholder.set_description(Some(&path_str));
-        imp.main_stack.set_visible_child_name("repo");
 
-        self.show_toast(&format!("Repositorio '{}' abierto", summary.name));
+        imp.window_title.set_title(&snapshot.summary.name);
+        imp.window_title.set_subtitle(&subtitle);
+        imp.refresh_button.set_sensitive(true);
+        imp.commits_count_label
+            .set_label(&format!("All Commits ({})", snapshot.commits.len()));
+
+        imp.all_refs.replace(snapshot.refs);
+        self.rebuild_sidebar_refs();
+
+        if let Some(store) = imp.commits_store.get() {
+            store.remove_all();
+            let first_commit = snapshot.commits.first().cloned();
+            for commit in snapshot.commits {
+                store.append(&glib::BoxedAnyObject::new(commit));
+            }
+            if let Some(commit) = first_commit {
+                self.select_commit(commit);
+            }
+        }
+
+        imp.main_stack.set_visible_child_name("repo");
+        self.show_toast(&format!("Repositorio '{}' cargado", snapshot.summary.name));
+    }
+
+    fn select_commit(&self, commit: CommitSummary) {
+        let imp = self.imp();
+        imp.selected_commit_id.replace(Some(commit.id.clone()));
+
+        imp.detail_summary_label.set_label(&commit.summary);
+        imp.detail_author_label.set_label(&format!(
+            "Author: {} <{}>  |  Committer: {} <{}>",
+            commit.author_name,
+            commit.author_email,
+            commit.committer_name,
+            commit.committer_email
+        ));
+        imp.detail_sha_label
+            .set_label(&format!("SHA: {}", commit.id));
+
+        let parents_text = if commit.parent_ids.is_empty() {
+            "Parents: (commit raíz)".to_string()
+        } else {
+            let shorts: Vec<String> = commit
+                .parent_ids
+                .iter()
+                .map(|p| p.chars().take(7).collect())
+                .collect();
+            format!("Parents: {}", shorts.join(", "))
+        };
+        imp.detail_parents_label.set_label(&parents_text);
+        imp.detail_body_label.set_label(&commit.body);
+
+        clear_list_box(&imp.changed_files_list);
+        imp.diff_text_view
+            .buffer()
+            .set_text("Cargando cambios del commit…");
+
+        if let Some(handle) = imp.repo_handle.get() {
+            handle.load_commit_detail(commit.id);
+        }
+    }
+
+    fn apply_commit_detail(&self, detail: CommitDetail) {
+        let imp = self.imp();
+        if imp.selected_commit_id.borrow().as_deref() != Some(detail.commit_id.as_str()) {
+            return;
+        }
+
+        clear_list_box(&imp.changed_files_list);
+        for file in detail.files {
+            let row = gtk4::Box::new(gtk4::Orientation::Horizontal, 8);
+            row.set_margin_top(6);
+            row.set_margin_bottom(6);
+            row.set_margin_start(10);
+            row.set_margin_end(10);
+
+            let badge = gtk4::Label::new(Some(file.status.short_label()));
+            badge.add_css_class("status-badge");
+            match file.status {
+                FileChangeStatus::Added => badge.add_css_class("status-added"),
+                FileChangeStatus::Modified => badge.add_css_class("status-modified"),
+                FileChangeStatus::Deleted => badge.add_css_class("status-deleted"),
+                FileChangeStatus::Renamed | FileChangeStatus::Copied => {
+                    badge.add_css_class("status-renamed");
+                }
+                FileChangeStatus::Other(_) => {}
+            }
+
+            let path_label = gtk4::Label::builder()
+                .label(&file.path)
+                .xalign(0.0)
+                .hexpand(true)
+                .ellipsize(pango::EllipsizeMode::Middle)
+                .build();
+
+            row.append(&badge);
+            row.append(&path_label);
+            imp.changed_files_list.append(&row);
+        }
+
+        let diff_text = if detail.diff.trim().is_empty() {
+            "(Sin diferencias textuales para este commit)".to_string()
+        } else {
+            detail.diff
+        };
+        imp.diff_text_view.buffer().set_text(&diff_text);
     }
 
     fn show_toast(&self, message: &str) {
         let toast = adw::Toast::new(message);
         self.imp().toast_overlay.add_toast(toast);
+    }
+}
+
+fn clear_list_box(list: &gtk4::ListBox) {
+    while let Some(child) = list.first_child() {
+        list.remove(&child);
     }
 }

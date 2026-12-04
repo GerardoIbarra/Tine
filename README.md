@@ -120,12 +120,12 @@ tine/
 
 ## Roadmap por fases (ritmo de tiempos libres)
 
-- [ ] **Fase 0 — Skeleton:** Cargo workspace, ventana `AdwApplicationWindow` con Blueprint, abrir carpeta de repo local.
-- [ ] **Fase 1 — Solo lectura:** Leer historial con `gix`, listar ramas/tags en sidebar, mostrar commits en `GtkListView` y diff de commit seleccionado.
-- [ ] **Fase 2 — Grafo de commits:** Algoritmo de carriles en `tine-core` + renderizado con `gtk::Snapshot`.
+- [x] **Fase 0 — Skeleton:** Cargo workspace, ventana `AdwApplicationWindow` con Blueprint, abrir carpeta de repo local, `RepoService` asíncrono, persistencia XDG de repos recientes, CI en Debian 12 y manifiesto Flatpak.
+- [ ] **Fase 1 — Solo lectura (layout estilo Fork):** Leer historial con `gix`, listar ramas/remotes/tags en sidebar con filtro, mostrar commits en `GtkListView` con badges de refs e inspector inferior (`Commit` / `Changes` / `File Tree`).
+- [ ] **Fase 2 — Grafo de commits + Statistics:** Algoritmo de carriles en `tine-core` + renderizado con `gtk::Snapshot`, y vista de **Estadísticas del repositorio** (gráficas Cairo, `.mailmap`/normalización de autores, filtro de bots, presets y rango de fechas, filtro por rama/autor/ruta y `--no-merges`).
 - [ ] **Fase 3 — Flujo diario (MVP):** Working tree (staged/unstaged), stage/unstage por archivo y por hunk, commit/amend, checkout y creación de ramas.
 - [ ] **Fase 4 — Remotes y watcher:** Fetch, pull, push con barra de progreso + auto-refresh al detectar cambios externos.
-- [ ] **Fase 5 — Features pro (estilo Fork):** Interactive rebase visual, stashes, búsqueda rápida de commits y soporte multi-pestaña.
+- [ ] **Fase 5 — Features pro (estilo Fork):** Interactive rebase visual, stashes, Quick Launch (`Ctrl+K`), búsqueda rápida de commits y soporte multi-pestaña (`Adw.TabBar`).
 
 ---
 

@@ -3,21 +3,24 @@ use std::thread;
 
 use async_channel::{Receiver, Sender};
 
-use crate::git::reader::GitReader;
-use crate::model::RepoSummary;
+use crate::git::cli::GitCliRunner;
+use crate::git::reader::{GitReader, DEFAULT_COMMIT_LIMIT};
+use crate::model::{CommitDetail, RepoSnapshot};
 
 /// Commands sent from the UI thread to the background `RepoService`.
 #[derive(Debug, Clone)]
 pub enum RepoCommand {
     OpenRepo { path: PathBuf },
     Refresh,
+    LoadCommitDetail { commit_id: String },
     Shutdown,
 }
 
 /// Events emitted by the background `RepoService` back to the UI thread.
 #[derive(Debug, Clone)]
 pub enum RepoEvent {
-    RepoOpened(RepoSummary),
+    RepoLoaded(RepoSnapshot),
+    CommitDetailLoaded(CommitDetail),
     Error(String),
 }
 
@@ -40,6 +43,10 @@ impl RepoHandle {
 
     pub fn refresh(&self) {
         self.send(RepoCommand::Refresh);
+    }
+
+    pub fn load_commit_detail(&self, commit_id: String) {
+        self.send(RepoCommand::LoadCommitDetail { commit_id });
     }
 
     pub fn shutdown(&self) {
@@ -85,30 +92,40 @@ impl RepoService {
 }
 
 async fn run_loop(cmd_rx: Receiver<RepoCommand>, evt_tx: Sender<RepoEvent>) {
+    let cli = GitCliRunner::new();
     let mut current_path: Option<PathBuf> = None;
 
     while let Ok(cmd) = cmd_rx.recv().await {
         match cmd {
-            RepoCommand::OpenRepo { path } => {
-                let target = path.clone();
-                match load_summary(target).await {
-                    Ok(summary) => {
-                        current_path = Some(summary.root_path.clone());
-                        let _ = evt_tx.send(RepoEvent::RepoOpened(summary)).await;
-                    }
-                    Err(msg) => {
-                        let _ = evt_tx.send(RepoEvent::Error(msg)).await;
-                    }
+            RepoCommand::OpenRepo { path } => match load_snapshot(path).await {
+                Ok(snapshot) => {
+                    current_path = Some(snapshot.summary.root_path.clone());
+                    let _ = evt_tx.send(RepoEvent::RepoLoaded(snapshot)).await;
                 }
-            }
+                Err(msg) => {
+                    let _ = evt_tx.send(RepoEvent::Error(msg)).await;
+                }
+            },
             RepoCommand::Refresh => {
                 if let Some(path) = current_path.clone() {
-                    match load_summary(path).await {
-                        Ok(summary) => {
-                            let _ = evt_tx.send(RepoEvent::RepoOpened(summary)).await;
+                    match load_snapshot(path).await {
+                        Ok(snapshot) => {
+                            let _ = evt_tx.send(RepoEvent::RepoLoaded(snapshot)).await;
                         }
                         Err(msg) => {
                             let _ = evt_tx.send(RepoEvent::Error(msg)).await;
+                        }
+                    }
+                }
+            }
+            RepoCommand::LoadCommitDetail { commit_id } => {
+                if let Some(ref root) = current_path {
+                    match cli.commit_detail(root, &commit_id).await {
+                        Ok(detail) => {
+                            let _ = evt_tx.send(RepoEvent::CommitDetailLoaded(detail)).await;
+                        }
+                        Err(err) => {
+                            let _ = evt_tx.send(RepoEvent::Error(err.to_string())).await;
                         }
                     }
                 }
@@ -118,10 +135,10 @@ async fn run_loop(cmd_rx: Receiver<RepoCommand>, evt_tx: Sender<RepoEvent>) {
     }
 }
 
-async fn load_summary(path: PathBuf) -> Result<RepoSummary, String> {
+async fn load_snapshot(path: PathBuf) -> Result<RepoSnapshot, String> {
     tokio::task::spawn_blocking(move || {
         let reader = GitReader::open(&path)?;
-        reader.summary()
+        reader.snapshot(DEFAULT_COMMIT_LIMIT)
     })
     .await
     .map_err(|err| format!("error interno del worker: {err}"))?
@@ -142,11 +159,11 @@ mod tests {
 
         let event = evt_rx.recv_blocking().expect("receive event");
         match event {
-            RepoEvent::RepoOpened(summary) => {
-                assert_eq!(summary.root_path, dir.path());
-                assert!(!summary.is_bare);
+            RepoEvent::RepoLoaded(snapshot) => {
+                assert_eq!(snapshot.summary.root_path, dir.path());
+                assert!(!snapshot.summary.is_bare);
             }
-            RepoEvent::Error(err) => panic!("unexpected error event: {err}"),
+            other => panic!("unexpected event: {other:?}"),
         }
 
         handle.shutdown();

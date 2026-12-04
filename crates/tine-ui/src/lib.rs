@@ -3,6 +3,7 @@ pub mod window;
 use std::path::PathBuf;
 use std::process::ExitCode;
 
+use gtk4::gdk;
 use gtk4::gio;
 use gtk4::glib;
 use gtk4::prelude::*;
@@ -10,12 +11,25 @@ use libadwaita as adw;
 
 pub const APP_ID: &str = "io.github.gerardoibarra.Tine";
 
-/// Register compiled GResources (`.blp` -> `.ui`) embedded in the binary.
+/// Register compiled GResources (`.blp` -> `.ui` and `style.css`) embedded in the binary.
 fn register_resources() {
     static BYTES: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/tine.gresource"));
     let resource = gio::Resource::from_data(&glib::Bytes::from_static(BYTES))
         .expect("embedded tine.gresource must be valid");
     gio::resources_register(&resource);
+}
+
+fn load_css() {
+    let provider = gtk4::CssProvider::new();
+    provider.load_from_resource("/io/github/gerardoibarra/Tine/style.css");
+
+    if let Some(display) = gdk::Display::default() {
+        gtk4::style_context_add_provider_for_display(
+            &display,
+            &provider,
+            gtk4::STYLE_PROVIDER_PRIORITY_APPLICATION,
+        );
+    }
 }
 
 /// Launch the GTK 4 / Libadwaita application.
@@ -36,6 +50,10 @@ pub fn run(initial_repo: Option<PathBuf>) -> ExitCode {
         }
     });
     app.add_action(&quit_action);
+
+    app.connect_startup(|_| {
+        load_css();
+    });
 
     app.connect_activate(move |app| {
         let win = window::TineWindow::new(app);
