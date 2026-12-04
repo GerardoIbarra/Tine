@@ -61,9 +61,6 @@ jobs:
           restore-keys: |
             debian12-cargo-
 
-      - name: Check formatting
-        run: cargo fmt --all -- --check
-
       - name: Run tine-core unit tests
         run: cargo test -p tine-core
 
@@ -72,3 +69,6 @@ jobs:
 
       - name: Build tine-app binary
         run: cargo build -p tine-app
+
+      - name: Check formatting
+        run: cargo fmt --all -- --check

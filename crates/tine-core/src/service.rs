@@ -6,9 +6,7 @@ use async_channel::{Receiver, Sender};
 use crate::git::cli::GitCliRunner;
 use crate::git::reader::{GitReader, DEFAULT_COMMIT_LIMIT};
 use crate::model::{CommitDetail, RepoSnapshot};
-use crate::updater::{
-    check_for_updates, download_and_apply_update, UpdateInfo, CURRENT_VERSION,
-};
+use crate::updater::{check_for_updates, download_and_apply_update, UpdateInfo, CURRENT_VERSION};
 
 /// Commands sent from the UI thread to the background `RepoService`.
 #[derive(Debug, Clone)]
