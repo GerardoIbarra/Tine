@@ -104,3 +104,24 @@ pub struct CommitDetail {
     pub files: Vec<ChangedFile>,
     pub diff: String,
 }
+
+/// A file entry in the working tree (either staged in the index or unstaged in the worktree).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct WorkingFile {
+    pub path: String,
+    pub status: FileChangeStatus,
+    pub is_untracked: bool,
+}
+
+/// Snapshot of staged and unstaged changes in the repository working tree.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct WorkingTreeStatus {
+    pub staged: Vec<WorkingFile>,
+    pub unstaged: Vec<WorkingFile>,
+}
+
+impl WorkingTreeStatus {
+    pub fn total_changes(&self) -> usize {
+        self.staged.len() + self.unstaged.len()
+    }
+}

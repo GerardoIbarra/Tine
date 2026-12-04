@@ -385,6 +385,32 @@ impl TineWindow {
                     view.apply_stats_entries(entries);
                 }
             }
+            RepoEvent::WorkingTreeLoaded { repo_path, status } => {
+                if let Some((_, view)) = self.find_tab_by_path(&repo_path) {
+                    view.apply_working_tree(status);
+                }
+            }
+            RepoEvent::WorkingFileDiffLoaded {
+                repo_path,
+                file_path,
+                staged,
+                diff,
+            } => {
+                if let Some((_, view)) = self.find_tab_by_path(&repo_path) {
+                    view.apply_working_file_diff(&file_path, staged, &diff);
+                }
+            }
+            RepoEvent::RemoteWebUrlLoaded { repo_path, url } => {
+                if let Some((_, view)) = self.find_tab_by_path(&repo_path) {
+                    view.set_remote_web_url(url);
+                }
+            }
+            RepoEvent::ActionCompleted { repo_path, message } => {
+                if let Some((_, view)) = self.find_tab_by_path(&repo_path) {
+                    view.on_action_completed();
+                }
+                self.show_toast(&message);
+            }
             RepoEvent::AvatarLoaded { email, bytes } => {
                 self.apply_avatar_loaded(email, bytes);
             }

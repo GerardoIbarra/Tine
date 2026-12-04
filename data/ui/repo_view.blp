@@ -25,15 +25,22 @@ template $TineRepoView : Gtk.Box {
         orientation: horizontal;
         styles ["linked"]
 
+        Gtk.ToggleButton nav_changes_button {
+          label: "Cambios";
+          hexpand: true;
+        }
+
         Gtk.ToggleButton nav_history_button {
           label: "Historial";
           active: true;
+          group: nav_changes_button;
           hexpand: true;
         }
 
         Gtk.ToggleButton nav_stats_button {
-          label: "Estadísticas";
-          group: nav_history_button;
+          label: "Stats";
+          tooltip-text: "Estadísticas del repositorio";
+          group: nav_changes_button;
           hexpand: true;
         }
       }
@@ -93,6 +100,163 @@ template $TineRepoView : Gtk.Box {
       vexpand: true;
       hexpand: true;
       transition-type: crossfade;
+
+      Gtk.StackPage {
+        name: "changes";
+        child: Gtk.Paned wt_paned {
+          position: 360;
+          vexpand: true;
+          hexpand: true;
+          shrink-start-child: false;
+          shrink-end-child: false;
+
+          start-child: Gtk.Box {
+            orientation: vertical;
+            spacing: 10;
+            margin-top: 10;
+            margin-bottom: 10;
+            margin-start: 10;
+            margin-end: 10;
+
+            Gtk.Box {
+              orientation: horizontal;
+              spacing: 6;
+
+              Gtk.Label wt_staged_header {
+                label: "Preparados (0)";
+                xalign: 0;
+                hexpand: true;
+                styles ["heading"]
+              }
+
+              Gtk.Button wt_unstage_all_button {
+                label: "Quitar todos";
+                styles ["flat"]
+              }
+            }
+
+            Gtk.ScrolledWindow {
+              vexpand: true;
+              min-content-height: 110;
+
+              child: Gtk.ListBox wt_staged_list {
+                selection-mode: single;
+                styles ["boxed-list"]
+              };
+            }
+
+            Gtk.Box {
+              orientation: horizontal;
+              spacing: 6;
+
+              Gtk.Label wt_unstaged_header {
+                label: "Sin preparar (0)";
+                xalign: 0;
+                hexpand: true;
+                styles ["heading"]
+              }
+
+              Gtk.Button wt_stage_all_button {
+                label: "Preparar todos";
+                styles ["flat"]
+              }
+            }
+
+            Gtk.ScrolledWindow {
+              vexpand: true;
+              min-content-height: 120;
+
+              child: Gtk.ListBox wt_unstaged_list {
+                selection-mode: single;
+                styles ["boxed-list"]
+              };
+            }
+
+            Gtk.Separator {}
+
+            Gtk.Box {
+              orientation: vertical;
+              spacing: 8;
+
+              Gtk.Entry wt_commit_summary_entry {
+                placeholder-text: "Mensaje del commit…";
+              }
+
+              Gtk.ScrolledWindow {
+                min-content-height: 64;
+                max-content-height: 110;
+                styles ["card"]
+
+                child: Gtk.TextView wt_commit_body_view {
+                  wrap-mode: word_char;
+                  left-margin: 8;
+                  right-margin: 8;
+                  top-margin: 6;
+                  bottom-margin: 6;
+                };
+              }
+
+              Gtk.Box {
+                orientation: horizontal;
+                spacing: 8;
+
+                Gtk.CheckButton wt_amend_check {
+                  label: "Amend";
+                  tooltip-text: "Enmendar el último commit";
+                  hexpand: true;
+                }
+
+                Gtk.Button wt_commit_button {
+                  label: "Commit";
+                  sensitive: false;
+                  styles ["suggested-action"]
+                }
+              }
+            }
+          };
+
+          end-child: Gtk.Box {
+            orientation: vertical;
+            vexpand: true;
+            hexpand: true;
+
+            Gtk.Box {
+              orientation: horizontal;
+              spacing: 8;
+              margin-top: 8;
+              margin-bottom: 8;
+              margin-start: 12;
+              margin-end: 12;
+
+              Gtk.Label wt_diff_title_label {
+                label: "Selecciona un archivo para ver sus cambios";
+                xalign: 0;
+                hexpand: true;
+                ellipsize: middle;
+                styles ["heading"]
+              }
+            }
+
+            Gtk.Separator {}
+
+            Gtk.ScrolledWindow {
+              vexpand: true;
+              hexpand: true;
+
+              child: Gtk.TextView wt_diff_view {
+                editable: false;
+                monospace: true;
+                wrap-mode: none;
+                left-margin: 12;
+                right-margin: 12;
+                top-margin: 10;
+                bottom-margin: 10;
+                styles ["diff-view"]
+              };
+            }
+          };
+        };
+      }
 
       Gtk.StackPage {
         name: "history";

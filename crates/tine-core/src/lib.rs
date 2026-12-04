@@ -18,7 +18,7 @@ pub use git::reader::GitReader;
 pub use graph::{compute_graph_layout, GraphEdge, GraphRowLayout};
 pub use model::{
     ChangedFile, CommitDetail, CommitSummary, FileChangeStatus, RefInfo, RefKind, RepoSnapshot,
-    RepoSummary,
+    RepoSummary, WorkingFile, WorkingTreeStatus,
 };
 pub use service::{RepoCommand, RepoEvent, RepoHandle, RepoService};
 pub use state::AppState;

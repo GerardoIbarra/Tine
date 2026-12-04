@@ -123,7 +123,7 @@ tine/
 - [x] **Fase 0 — Skeleton:** Cargo workspace, ventana `AdwApplicationWindow` con Blueprint, abrir carpeta de repo local, `RepoService` asíncrono, persistencia XDG de repos recientes, CI en Debian 12 y manifiesto Flatpak.
 - [x] **Fase 1 — Solo lectura (layout estilo Fork):** Leer historial con `gix`, listar ramas/remotes/tags en sidebar con filtro, mostrar commits en `GtkListView` con badges de refs e inspector inferior (`Commit` / `Changes` con diff coloreado y vista en paralelo).
 - [x] **Fase 2 — Grafo de commits + Statistics:** Algoritmo de carriles en `tine-core` + renderizado con `gtk::Snapshot`, avatares de autor, pestañas multi-repo (`Adw.TabBar`) y vista de **Estadísticas del repositorio** (gráficas Cairo, filtro por rango de fechas, filtro por contribuidor, `--no-merges` y filtro de bots).
-- [ ] **Fase 3 — Flujo diario (MVP):** Working tree (staged/unstaged), stage/unstage por archivo y por hunk, commit/amend, checkout y creación de ramas.
+- [x] **Fase 3 — Flujo diario (MVP):** Working tree (`Cambios` staged/unstaged con diff en vivo), stage/unstage/discard por archivo, commit/amend, menú contextual (clic derecho en commits y ramas) para checkout, crear/eliminar ramas, tags, cherry-pick y abrir en GitHub/GitLab.
 - [ ] **Fase 4 — Remotes y watcher:** Fetch, pull, push con barra de progreso + auto-refresh al detectar cambios externos.
 - [ ] **Fase 5 — Features pro (estilo Fork):** Interactive rebase visual, stashes, Quick Launch (`Ctrl+K`), búsqueda rápida de commits y soporte multi-pestaña (`Adw.TabBar`).
 

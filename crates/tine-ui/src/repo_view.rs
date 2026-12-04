@@ -11,10 +11,12 @@ use gtk4::pango;
 use gtk4::prelude::*;
 use gtk4::subclass::prelude::*;
 use libadwaita as adw;
+use libadwaita::prelude::*;
 use tine_core::{
     compute_graph_layout, compute_repo_stats, list_contributors, parse_side_by_side_diff, AppState,
     CommitDetail, CommitSummary, DateRangePreset, DiffLineKind, DiffSideLine, FileChangeStatus,
     GraphRowLayout, RefInfo, RefKind, RepoHandle, RepoSnapshot, StatsCommitEntry, StatsFilter,
+    WorkingFile, WorkingTreeStatus,
 };
 
 use crate::graph_cell::GraphCell;
@@ -35,6 +37,8 @@ mod imp {
     #[derive(Default, gtk4::CompositeTemplate)]
     #[template(resource = "/io/github/gerardoibarra/Tine/ui/repo_view.ui")]
     pub struct TineRepoView {
+        #[template_child]
+        pub nav_changes_button: TemplateChild<gtk4::ToggleButton>,
         #[template_child]
         pub nav_history_button: TemplateChild<gtk4::ToggleButton>,
         #[template_child]
@@ -88,6 +92,31 @@ mod imp {
         pub diff_text_view: TemplateChild<gtk4::TextView>,
 
         #[template_child]
+        pub wt_staged_header: TemplateChild<gtk4::Label>,
+        #[template_child]
+        pub wt_unstage_all_button: TemplateChild<gtk4::Button>,
+        #[template_child]
+        pub wt_staged_list: TemplateChild<gtk4::ListBox>,
+        #[template_child]
+        pub wt_unstaged_header: TemplateChild<gtk4::Label>,
+        #[template_child]
+        pub wt_stage_all_button: TemplateChild<gtk4::Button>,
+        #[template_child]
+        pub wt_unstaged_list: TemplateChild<gtk4::ListBox>,
+        #[template_child]
+        pub wt_commit_summary_entry: TemplateChild<gtk4::Entry>,
+        #[template_child]
+        pub wt_commit_body_view: TemplateChild<gtk4::TextView>,
+        #[template_child]
+        pub wt_amend_check: TemplateChild<gtk4::CheckButton>,
+        #[template_child]
+        pub wt_commit_button: TemplateChild<gtk4::Button>,
+        #[template_child]
+        pub wt_diff_title_label: TemplateChild<gtk4::Label>,
+        #[template_child]
+        pub wt_diff_view: TemplateChild<gtk4::TextView>,
+
+        #[template_child]
         pub stats_date_dropdown: TemplateChild<gtk4::DropDown>,
         #[template_child]
         pub stats_custom_dates_box: TemplateChild<gtk4::Box>,
@@ -137,6 +166,10 @@ mod imp {
         pub stats_loaded: Cell<bool>,
         pub stats_contributor_emails: RefCell<Vec<Option<String>>>,
         pub updating_stats_controls: Cell<bool>,
+        pub working_tree: RefCell<WorkingTreeStatus>,
+        pub selected_wt_file: RefCell<Option<(String, bool)>>,
+        pub remote_web_url: RefCell<Option<String>>,
+        pub active_popover: RefCell<Option<gtk4::Popover>>,
     }
 
     #[glib::object_subclass]
@@ -159,6 +192,7 @@ mod imp {
             self.parent_constructed();
             let obj = self.obj();
             obj.setup_navigation();
+            obj.setup_working_tree();
             obj.setup_diff_views();
             obj.setup_stats_view();
             obj.setup_commits_list();
@@ -211,6 +245,96 @@ impl TineRepoView {
                 }
             }
         }
+    }
+
+    pub fn apply_working_tree(&self, status: WorkingTreeStatus) {
+        let imp = self.imp();
+        let total = status.total_changes();
+        let nav_label = if total > 0 {
+            format!("Cambios ({total})")
+        } else {
+            "Cambios".to_string()
+        };
+        imp.nav_changes_button.set_label(&nav_label);
+
+        imp.wt_staged_header
+            .set_label(&format!("Preparados ({})", status.staged.len()));
+        imp.wt_unstaged_header
+            .set_label(&format!("Sin preparar ({})", status.unstaged.len()));
+        imp.wt_unstage_all_button
+            .set_sensitive(!status.staged.is_empty());
+        imp.wt_stage_all_button
+            .set_sensitive(!status.unstaged.is_empty());
+
+        clear_list_box(&imp.wt_staged_list);
+        for file in &status.staged {
+            let row = self.build_working_file_row(file, true);
+            imp.wt_staged_list.append(&row);
+        }
+
+        clear_list_box(&imp.wt_unstaged_list);
+        for file in &status.unstaged {
+            let row = self.build_working_file_row(file, false);
+            imp.wt_unstaged_list.append(&row);
+        }
+
+        // Keep or clear the diff preview if the previously selected file disappeared.
+        let prev_sel = imp.selected_wt_file.borrow().clone();
+        let still_exists = prev_sel.as_ref().is_some_and(|(p, staged)| {
+            if *staged {
+                status.staged.iter().any(|f| f.path == *p)
+            } else {
+                status.unstaged.iter().any(|f| f.path == *p)
+            }
+        });
+        if !still_exists {
+            imp.selected_wt_file.replace(None);
+            if let Some(first) = status.unstaged.first() {
+                self.select_working_file(first.clone(), false);
+            } else if let Some(first) = status.staged.first() {
+                self.select_working_file(first.clone(), true);
+            } else {
+                imp.wt_diff_title_label
+                    .set_label("Sin cambios locales pendientes");
+                imp.wt_diff_view
+                    .buffer()
+                    .set_text("El árbol de trabajo está limpio.");
+            }
+        }
+
+        imp.working_tree.replace(status);
+        self.update_commit_button_sensitivity();
+    }
+
+    pub fn apply_working_file_diff(&self, file_path: &str, staged: bool, diff: &str) {
+        let imp = self.imp();
+        let matches_sel = imp
+            .selected_wt_file
+            .borrow()
+            .as_ref()
+            .is_some_and(|(p, s)| p == file_path && *s == staged);
+        if !matches_sel {
+            return;
+        }
+
+        let scope = if staged { "Staged" } else { "Unstaged" };
+        imp.wt_diff_title_label
+            .set_label(&format!("{file_path}  ({scope})"));
+
+        let buf = imp.wt_diff_view.buffer();
+        render_unified_diff(&buf, diff);
+    }
+
+    pub fn set_remote_web_url(&self, url: Option<String>) {
+        self.imp().remote_web_url.replace(url);
+    }
+
+    pub fn on_action_completed(&self) {
+        let imp = self.imp();
+        imp.wt_commit_summary_entry.set_text("");
+        imp.wt_commit_body_view.buffer().set_text("");
+        imp.wt_amend_check.set_active(false);
+        self.update_commit_button_sensitivity();
     }
 
     pub fn apply_stats_entries(&self, entries: Vec<StatsCommitEntry>) {
@@ -377,6 +501,22 @@ impl TineRepoView {
     fn setup_navigation(&self) {
         let imp = self.imp();
         let view_weak = self.downgrade();
+        imp.nav_changes_button.connect_toggled(move |btn| {
+            if !btn.is_active() {
+                return;
+            }
+            if let Some(view) = view_weak.upgrade() {
+                view.imp().main_view_stack.set_visible_child_name("changes");
+                let path = view.root_path();
+                if !path.as_os_str().is_empty() {
+                    if let Some(handle) = view.imp().repo_handle.get() {
+                        handle.load_working_tree(path);
+                    }
+                }
+            }
+        });
+
+        let view_weak = self.downgrade();
         imp.nav_history_button.connect_toggled(move |btn| {
             if !btn.is_active() {
                 return;
@@ -403,6 +543,221 @@ impl TineRepoView {
                 }
             }
         });
+    }
+
+    fn setup_working_tree(&self) {
+        let imp = self.imp();
+        install_diff_tags(&imp.wt_diff_view.buffer());
+
+        let view_weak = self.downgrade();
+        imp.wt_stage_all_button.connect_clicked(move |_| {
+            if let Some(view) = view_weak.upgrade() {
+                if let Some(handle) = view.imp().repo_handle.get() {
+                    handle.stage_all(view.root_path());
+                }
+            }
+        });
+
+        let view_weak = self.downgrade();
+        imp.wt_unstage_all_button.connect_clicked(move |_| {
+            if let Some(view) = view_weak.upgrade() {
+                if let Some(handle) = view.imp().repo_handle.get() {
+                    handle.unstage_all(view.root_path());
+                }
+            }
+        });
+
+        let view_weak = self.downgrade();
+        imp.wt_commit_summary_entry.connect_changed(move |_| {
+            if let Some(view) = view_weak.upgrade() {
+                view.update_commit_button_sensitivity();
+            }
+        });
+
+        let view_weak = self.downgrade();
+        imp.wt_amend_check.connect_toggled(move |_| {
+            if let Some(view) = view_weak.upgrade() {
+                view.update_commit_button_sensitivity();
+            }
+        });
+
+        let view_weak = self.downgrade();
+        imp.wt_commit_button.connect_clicked(move |_| {
+            if let Some(view) = view_weak.upgrade() {
+                view.submit_commit();
+            }
+        });
+    }
+
+    fn update_commit_button_sensitivity(&self) {
+        let imp = self.imp();
+        let has_summary = !imp.wt_commit_summary_entry.text().trim().is_empty();
+        let has_staged = !imp.working_tree.borrow().staged.is_empty();
+        let is_amend = imp.wt_amend_check.is_active();
+        imp.wt_commit_button
+            .set_sensitive(has_summary && (has_staged || is_amend));
+    }
+
+    fn submit_commit(&self) {
+        let imp = self.imp();
+        let summary = imp.wt_commit_summary_entry.text().trim().to_string();
+        if summary.is_empty() {
+            return;
+        }
+        let body_buf = imp.wt_commit_body_view.buffer();
+        let body = body_buf
+            .text(&body_buf.start_iter(), &body_buf.end_iter(), false)
+            .trim()
+            .to_string();
+        let full_msg = if body.is_empty() {
+            summary
+        } else {
+            format!("{summary}\n\n{body}")
+        };
+        let amend = imp.wt_amend_check.is_active();
+        if let Some(handle) = imp.repo_handle.get() {
+            handle.create_commit(self.root_path(), full_msg, amend);
+        }
+    }
+
+    fn select_working_file(&self, file: WorkingFile, staged: bool) {
+        let imp = self.imp();
+        imp.selected_wt_file
+            .replace(Some((file.path.clone(), staged)));
+        let scope = if staged { "Staged" } else { "Unstaged" };
+        imp.wt_diff_title_label
+            .set_label(&format!("{}  ({scope})", file.path));
+        imp.wt_diff_view
+            .buffer()
+            .set_text("Cargando cambios del archivo…");
+        if let Some(handle) = imp.repo_handle.get() {
+            handle.load_working_file_diff(self.root_path(), file.path, staged, file.is_untracked);
+        }
+    }
+
+    fn build_working_file_row(&self, file: &WorkingFile, staged: bool) -> gtk4::ListBoxRow {
+        let row_box = gtk4::Box::new(gtk4::Orientation::Horizontal, 6);
+        row_box.set_margin_top(4);
+        row_box.set_margin_bottom(4);
+        row_box.set_margin_start(8);
+        row_box.set_margin_end(6);
+
+        let badge = gtk4::Label::new(Some(if file.is_untracked {
+            "?"
+        } else {
+            file.status.short_label()
+        }));
+        badge.add_css_class("status-badge");
+        match file.status {
+            FileChangeStatus::Added => badge.add_css_class("status-added"),
+            FileChangeStatus::Modified => badge.add_css_class("status-modified"),
+            FileChangeStatus::Deleted => badge.add_css_class("status-deleted"),
+            FileChangeStatus::Renamed | FileChangeStatus::Copied => {
+                badge.add_css_class("status-renamed");
+            }
+            FileChangeStatus::Other(_) => {}
+        }
+
+        let path_label = gtk4::Label::builder()
+            .label(&file.path)
+            .xalign(0.0)
+            .hexpand(true)
+            .ellipsize(pango::EllipsizeMode::Middle)
+            .build();
+        path_label.add_css_class("caption");
+
+        row_box.append(&badge);
+        row_box.append(&path_label);
+
+        let file_for_stage = file.clone();
+        let view_weak = self.downgrade();
+        let action_btn = gtk4::Button::builder()
+            .icon_name(if staged {
+                "list-remove-symbolic"
+            } else {
+                "list-add-symbolic"
+            })
+            .tooltip_text(if staged {
+                "Quitar de preparados (Unstage)"
+            } else {
+                "Preparar archivo (Stage)"
+            })
+            .build();
+        action_btn.add_css_class("flat");
+        action_btn.connect_clicked(move |_| {
+            let Some(view) = view_weak.upgrade() else {
+                return;
+            };
+            if let Some(handle) = view.imp().repo_handle.get() {
+                if staged {
+                    handle.unstage_file(view.root_path(), file_for_stage.path.clone());
+                } else {
+                    handle.stage_file(view.root_path(), file_for_stage.path.clone());
+                }
+            }
+        });
+        row_box.append(&action_btn);
+
+        if !staged {
+            let file_for_discard = file.clone();
+            let view_weak = self.downgrade();
+            let discard_btn = gtk4::Button::builder()
+                .icon_name("edit-undo-symbolic")
+                .tooltip_text("Descartar cambios")
+                .build();
+            discard_btn.add_css_class("flat");
+            discard_btn.connect_clicked(move |_| {
+                let Some(view) = view_weak.upgrade() else {
+                    return;
+                };
+                let target = file_for_discard.clone();
+                let view_confirm = view.downgrade();
+                let body = if target.is_untracked {
+                    format!(
+                        "Se eliminará el archivo sin rastrear '{}' de forma permanente.",
+                        target.path
+                    )
+                } else {
+                    format!(
+                        "Se perderán todos los cambios no guardados en '{}'.",
+                        target.path
+                    )
+                };
+                confirm_destructive_dialog(
+                    &view,
+                    "¿Descartar cambios?",
+                    &body,
+                    "Descartar",
+                    move || {
+                        if let Some(v) = view_confirm.upgrade() {
+                            if let Some(handle) = v.imp().repo_handle.get() {
+                                handle.discard_file(
+                                    v.root_path(),
+                                    target.path.clone(),
+                                    target.is_untracked,
+                                );
+                            }
+                        }
+                    },
+                );
+            });
+            row_box.append(&discard_btn);
+        }
+
+        let list_row = gtk4::ListBoxRow::new();
+        list_row.set_child(Some(&row_box));
+
+        let file_click = file.clone();
+        let view_weak = self.downgrade();
+        let click = gtk4::GestureClick::new();
+        click.connect_released(move |_, _, _, _| {
+            if let Some(view) = view_weak.upgrade() {
+                view.select_working_file(file_click.clone(), staged);
+            }
+        });
+        list_row.add_controller(click);
+
+        list_row
     }
 
     fn setup_stats_view(&self) {
@@ -760,6 +1115,26 @@ impl TineRepoView {
             row.append(&date);
             row.append(&sha);
 
+            let right_click = gtk4::GestureClick::builder().button(3).build();
+            let item_weak = item.downgrade();
+            let row_weak = row.downgrade();
+            let view_weak_ctx = view_weak_setup.clone();
+            right_click.connect_pressed(move |_, _, x, y| {
+                let (Some(view), Some(item), Some(row)) = (
+                    view_weak_ctx.upgrade(),
+                    item_weak.upgrade(),
+                    row_weak.upgrade(),
+                ) else {
+                    return;
+                };
+                let Some(boxed) = item.item().and_downcast::<glib::BoxedAnyObject>() else {
+                    return;
+                };
+                let commit = boxed.borrow::<CommitRowData>().commit.clone();
+                view.show_commit_context_menu(&row, x, y, commit);
+            });
+            row.add_controller(right_click);
+
             item.set_child(Some(&row));
         });
 
@@ -900,11 +1275,422 @@ impl TineRepoView {
             }
 
             match r.kind {
-                RefKind::LocalBranch => imp.branches_list.append(&label),
+                RefKind::LocalBranch => {
+                    let row = gtk4::ListBoxRow::new();
+                    row.set_child(Some(&label));
+                    let branch_name = r.name.clone();
+                    let is_head = r.is_head;
+                    let view_weak = self.downgrade();
+                    let row_weak = row.downgrade();
+                    let right_click = gtk4::GestureClick::builder().button(3).build();
+                    right_click.connect_pressed(move |_, _, x, y| {
+                        if let (Some(view), Some(row)) = (view_weak.upgrade(), row_weak.upgrade()) {
+                            view.show_branch_context_menu(&row, x, y, &branch_name, is_head);
+                        }
+                    });
+                    row.add_controller(right_click);
+                    imp.branches_list.append(&row);
+                }
                 RefKind::RemoteBranch => imp.remotes_list.append(&label),
                 RefKind::Tag => imp.tags_list.append(&label),
             }
         }
+    }
+
+    fn show_commit_context_menu(
+        &self,
+        anchor: &impl IsA<gtk4::Widget>,
+        x: f64,
+        y: f64,
+        commit: CommitSummary,
+    ) {
+        if let Some(prev) = self.imp().active_popover.borrow_mut().take() {
+            prev.popdown();
+            prev.unparent();
+        }
+
+        let popover = gtk4::Popover::new();
+        popover.set_has_arrow(false);
+        popover.set_pointing_to(Some(&gdk::Rectangle::new(x as i32, y as i32, 1, 1)));
+        popover.set_parent(anchor);
+
+        let menu = gtk4::Box::new(gtk4::Orientation::Vertical, 2);
+        menu.set_margin_top(6);
+        menu.set_margin_bottom(6);
+        menu.set_margin_start(6);
+        menu.set_margin_end(6);
+
+        // 1. Ver cambios
+        {
+            let commit_c = commit.clone();
+            let view_weak = self.downgrade();
+            let pop_weak = popover.downgrade();
+            let btn = make_menu_button("Ver cambios (Changes)");
+            btn.connect_clicked(move |_| {
+                if let Some(p) = pop_weak.upgrade() {
+                    p.popdown();
+                }
+                if let Some(view) = view_weak.upgrade() {
+                    view.select_commit(commit_c.clone());
+                    view.imp().inspector_stack.set_visible_child_name("changes");
+                }
+            });
+            menu.append(&btn);
+        }
+
+        // 2. Abrir en GitHub / GitLab (if remote URL is known)
+        if let Some(base_url) = self.imp().remote_web_url.borrow().clone() {
+            let commit_url = format!("{base_url}/commit/{}", commit.id);
+            let view_weak = self.downgrade();
+            let pop_weak = popover.downgrade();
+            let btn = make_menu_button("Abrir en navegador (GitHub / GitLab)");
+            btn.connect_clicked(move |_| {
+                if let Some(p) = pop_weak.upgrade() {
+                    p.popdown();
+                }
+                if let Some(view) = view_weak.upgrade() {
+                    let parent_win = view.root().and_then(|r| r.downcast::<gtk4::Window>().ok());
+                    #[allow(deprecated)]
+                    gtk4::show_uri(parent_win.as_ref(), &commit_url, gdk::CURRENT_TIME);
+                }
+            });
+            menu.append(&btn);
+        }
+
+        menu.append(&gtk4::Separator::new(gtk4::Orientation::Horizontal));
+
+        // 3. Checkout local branches attached to this commit + Detached HEAD
+        let local_branches: Vec<RefInfo> = commit
+            .refs
+            .iter()
+            .filter(|r| r.kind == RefKind::LocalBranch)
+            .cloned()
+            .collect();
+
+        for branch in &local_branches {
+            if branch.is_head {
+                continue;
+            }
+            let branch_name = branch.name.clone();
+            let view_weak = self.downgrade();
+            let pop_weak = popover.downgrade();
+            let btn = make_menu_button(&format!("Checkout '{}'", branch_name));
+            btn.connect_clicked(move |_| {
+                if let Some(p) = pop_weak.upgrade() {
+                    p.popdown();
+                }
+                if let Some(view) = view_weak.upgrade() {
+                    if let Some(handle) = view.imp().repo_handle.get() {
+                        handle.checkout(view.root_path(), branch_name.clone());
+                    }
+                }
+            });
+            menu.append(&btn);
+        }
+
+        {
+            let sha = commit.id.clone();
+            let view_weak = self.downgrade();
+            let pop_weak = popover.downgrade();
+            let btn = make_menu_button("Checkout (Detached HEAD)");
+            btn.connect_clicked(move |_| {
+                if let Some(p) = pop_weak.upgrade() {
+                    p.popdown();
+                }
+                if let Some(view) = view_weak.upgrade() {
+                    if let Some(handle) = view.imp().repo_handle.get() {
+                        handle.checkout(view.root_path(), sha.clone());
+                    }
+                }
+            });
+            menu.append(&btn);
+        }
+
+        menu.append(&gtk4::Separator::new(gtk4::Orientation::Horizontal));
+
+        // 4. Create Branch / Delete Branch / Create Tag / Cherry-pick
+        {
+            let sha = commit.id.clone();
+            let short = commit.short_id.clone();
+            let view_weak = self.downgrade();
+            let pop_weak = popover.downgrade();
+            let btn = make_menu_button("Crear rama desde aquí…");
+            btn.connect_clicked(move |_| {
+                if let Some(p) = pop_weak.upgrade() {
+                    p.popdown();
+                }
+                let Some(view) = view_weak.upgrade() else {
+                    return;
+                };
+                let sha_c = sha.clone();
+                let view_inner = view.downgrade();
+                prompt_text_dialog(
+                    &view,
+                    "Crear nueva rama",
+                    &format!("Se creará y activará una nueva rama desde {short}."),
+                    "nombre-de-la-rama",
+                    "Crear rama",
+                    move |name| {
+                        if let Some(v) = view_inner.upgrade() {
+                            if let Some(handle) = v.imp().repo_handle.get() {
+                                handle.create_branch(v.root_path(), name, sha_c.clone());
+                            }
+                        }
+                    },
+                );
+            });
+            menu.append(&btn);
+        }
+
+        for branch in &local_branches {
+            if branch.is_head {
+                continue;
+            }
+            let branch_name = branch.name.clone();
+            let view_weak = self.downgrade();
+            let pop_weak = popover.downgrade();
+            let btn = make_menu_button(&format!("Eliminar rama '{}'", branch_name));
+            btn.add_css_class("destructive-action");
+            btn.connect_clicked(move |_| {
+                if let Some(p) = pop_weak.upgrade() {
+                    p.popdown();
+                }
+                let Some(view) = view_weak.upgrade() else {
+                    return;
+                };
+                let name_c = branch_name.clone();
+                let view_inner = view.downgrade();
+                confirm_destructive_dialog(
+                    &view,
+                    "¿Eliminar rama?",
+                    &format!("Se eliminará la rama local '{name_c}' (git branch -d)."),
+                    "Eliminar",
+                    move || {
+                        if let Some(v) = view_inner.upgrade() {
+                            if let Some(handle) = v.imp().repo_handle.get() {
+                                handle.delete_branch(v.root_path(), name_c.clone());
+                            }
+                        }
+                    },
+                );
+            });
+            menu.append(&btn);
+        }
+
+        {
+            let sha = commit.id.clone();
+            let short = commit.short_id.clone();
+            let view_weak = self.downgrade();
+            let pop_weak = popover.downgrade();
+            let btn = make_menu_button("Crear tag…");
+            btn.connect_clicked(move |_| {
+                if let Some(p) = pop_weak.upgrade() {
+                    p.popdown();
+                }
+                let Some(view) = view_weak.upgrade() else {
+                    return;
+                };
+                let sha_c = sha.clone();
+                let view_inner = view.downgrade();
+                prompt_text_dialog(
+                    &view,
+                    "Crear nuevo tag",
+                    &format!("Se creará un tag apuntando al commit {short}."),
+                    "v1.0.0",
+                    "Crear tag",
+                    move |name| {
+                        if let Some(v) = view_inner.upgrade() {
+                            if let Some(handle) = v.imp().repo_handle.get() {
+                                handle.create_tag(v.root_path(), name, sha_c.clone());
+                            }
+                        }
+                    },
+                );
+            });
+            menu.append(&btn);
+        }
+
+        {
+            let sha = commit.id.clone();
+            let view_weak = self.downgrade();
+            let pop_weak = popover.downgrade();
+            let btn = make_menu_button("Cherry-pick");
+            btn.connect_clicked(move |_| {
+                if let Some(p) = pop_weak.upgrade() {
+                    p.popdown();
+                }
+                if let Some(view) = view_weak.upgrade() {
+                    if let Some(handle) = view.imp().repo_handle.get() {
+                        handle.cherry_pick(view.root_path(), sha.clone());
+                    }
+                }
+            });
+            menu.append(&btn);
+        }
+
+        menu.append(&gtk4::Separator::new(gtk4::Orientation::Horizontal));
+
+        // 5. Copy SHA / Copy Message
+        {
+            let sha = commit.id.clone();
+            let view_weak = self.downgrade();
+            let pop_weak = popover.downgrade();
+            let btn = make_menu_button("Copiar SHA del commit");
+            btn.connect_clicked(move |_| {
+                if let Some(p) = pop_weak.upgrade() {
+                    p.popdown();
+                }
+                if let Some(view) = view_weak.upgrade() {
+                    view.display().clipboard().set_text(&sha);
+                }
+            });
+            menu.append(&btn);
+        }
+
+        {
+            let msg = commit.summary.clone();
+            let view_weak = self.downgrade();
+            let pop_weak = popover.downgrade();
+            let btn = make_menu_button("Copiar mensaje del commit");
+            btn.connect_clicked(move |_| {
+                if let Some(p) = pop_weak.upgrade() {
+                    p.popdown();
+                }
+                if let Some(view) = view_weak.upgrade() {
+                    view.display().clipboard().set_text(&msg);
+                }
+            });
+            menu.append(&btn);
+        }
+
+        popover.set_child(Some(&menu));
+        let view_weak = self.downgrade();
+        popover.connect_closed(move |p| {
+            p.unparent();
+            if let Some(view) = view_weak.upgrade() {
+                view.imp().active_popover.borrow_mut().take();
+            }
+        });
+        popover.popup();
+        self.imp().active_popover.replace(Some(popover));
+    }
+
+    fn show_branch_context_menu(
+        &self,
+        anchor: &impl IsA<gtk4::Widget>,
+        x: f64,
+        y: f64,
+        branch_name: &str,
+        is_head: bool,
+    ) {
+        if let Some(prev) = self.imp().active_popover.borrow_mut().take() {
+            prev.popdown();
+            prev.unparent();
+        }
+
+        let popover = gtk4::Popover::new();
+        popover.set_has_arrow(false);
+        popover.set_pointing_to(Some(&gdk::Rectangle::new(x as i32, y as i32, 1, 1)));
+        popover.set_parent(anchor);
+
+        let menu = gtk4::Box::new(gtk4::Orientation::Vertical, 2);
+        menu.set_margin_top(6);
+        menu.set_margin_bottom(6);
+        menu.set_margin_start(6);
+        menu.set_margin_end(6);
+
+        if !is_head {
+            let target = branch_name.to_string();
+            let view_weak = self.downgrade();
+            let pop_weak = popover.downgrade();
+            let btn = make_menu_button(&format!("Checkout '{target}'"));
+            btn.connect_clicked(move |_| {
+                if let Some(p) = pop_weak.upgrade() {
+                    p.popdown();
+                }
+                if let Some(view) = view_weak.upgrade() {
+                    if let Some(handle) = view.imp().repo_handle.get() {
+                        handle.checkout(view.root_path(), target.clone());
+                    }
+                }
+            });
+            menu.append(&btn);
+        }
+
+        {
+            let start = branch_name.to_string();
+            let view_weak = self.downgrade();
+            let pop_weak = popover.downgrade();
+            let btn = make_menu_button(&format!("Crear rama desde '{start}'…"));
+            btn.connect_clicked(move |_| {
+                if let Some(p) = pop_weak.upgrade() {
+                    p.popdown();
+                }
+                let Some(view) = view_weak.upgrade() else {
+                    return;
+                };
+                let start_c = start.clone();
+                let view_inner = view.downgrade();
+                prompt_text_dialog(
+                    &view,
+                    "Crear nueva rama",
+                    &format!("Se creará y activará una rama desde '{start_c}'."),
+                    "nombre-de-la-rama",
+                    "Crear rama",
+                    move |name| {
+                        if let Some(v) = view_inner.upgrade() {
+                            if let Some(handle) = v.imp().repo_handle.get() {
+                                handle.create_branch(v.root_path(), name, start_c.clone());
+                            }
+                        }
+                    },
+                );
+            });
+            menu.append(&btn);
+        }
+
+        if !is_head {
+            let target = branch_name.to_string();
+            let view_weak = self.downgrade();
+            let pop_weak = popover.downgrade();
+            let btn = make_menu_button(&format!("Eliminar rama '{target}'"));
+            btn.add_css_class("destructive-action");
+            btn.connect_clicked(move |_| {
+                if let Some(p) = pop_weak.upgrade() {
+                    p.popdown();
+                }
+                let Some(view) = view_weak.upgrade() else {
+                    return;
+                };
+                let name_c = target.clone();
+                let view_inner = view.downgrade();
+                confirm_destructive_dialog(
+                    &view,
+                    "¿Eliminar rama?",
+                    &format!("Se eliminará la rama local '{name_c}' (git branch -d)."),
+                    "Eliminar",
+                    move || {
+                        if let Some(v) = view_inner.upgrade() {
+                            if let Some(handle) = v.imp().repo_handle.get() {
+                                handle.delete_branch(v.root_path(), name_c.clone());
+                            }
+                        }
+                    },
+                );
+            });
+            menu.append(&btn);
+        }
+
+        popover.set_child(Some(&menu));
+        let view_weak = self.downgrade();
+        popover.connect_closed(move |p| {
+            p.unparent();
+            if let Some(view) = view_weak.upgrade() {
+                view.imp().active_popover.borrow_mut().take();
+            }
+        });
+        popover.popup();
+        self.imp().active_popover.replace(Some(popover));
     }
 
     fn select_commit(&self, commit: CommitSummary) {
@@ -1029,6 +1815,134 @@ fn append_side_line(buffer: &gtk4::TextBuffer, iter: &mut gtk4::TextIter, side: 
         buffer.insert(iter, &side.text);
         buffer.insert(iter, "\n");
     }
+}
+
+fn render_unified_diff(buffer: &gtk4::TextBuffer, diff: &str) {
+    buffer.set_text("");
+    if diff.trim().is_empty() {
+        buffer.set_text("(Sin diferencias textuales para este archivo)");
+        return;
+    }
+    let mut end_iter = buffer.end_iter();
+    for line in diff.split_inclusive('\n') {
+        let tag_name = if line.starts_with("diff --git")
+            || line.starts_with("index ")
+            || line.starts_with("--- ")
+            || line.starts_with("+++ ")
+            || line.starts_with("new file mode")
+        {
+            Some("diff-header")
+        } else if line.starts_with("@@") {
+            Some("diff-hunk")
+        } else if line.starts_with('+') {
+            Some("diff-add")
+        } else if line.starts_with('-') {
+            Some("diff-del")
+        } else {
+            None
+        };
+
+        if let Some(tag) = tag_name {
+            buffer.insert_with_tags_by_name(&mut end_iter, line, &[tag]);
+        } else {
+            buffer.insert(&mut end_iter, line);
+        }
+    }
+}
+
+fn make_menu_button(label: &str) -> gtk4::Button {
+    let lbl = gtk4::Label::builder().label(label).xalign(0.0).build();
+    let btn = gtk4::Button::builder().child(&lbl).build();
+    btn.add_css_class("flat");
+    btn
+}
+
+#[allow(deprecated)]
+fn prompt_text_dialog<F>(
+    parent: &impl IsA<gtk4::Widget>,
+    heading: &str,
+    body: &str,
+    placeholder: &str,
+    confirm_label: &str,
+    on_confirm: F,
+) where
+    F: Fn(String) + 'static,
+{
+    let parent_win = parent
+        .root()
+        .and_then(|r| r.downcast::<gtk4::Window>().ok());
+    let dialog = adw::MessageDialog::builder()
+        .heading(heading)
+        .body(body)
+        .modal(true)
+        .build();
+    if let Some(ref win) = parent_win {
+        dialog.set_transient_for(Some(win));
+    }
+
+    let entry = gtk4::Entry::builder()
+        .placeholder_text(placeholder)
+        .activates_default(true)
+        .build();
+    dialog.set_extra_child(Some(&entry));
+
+    dialog.add_response("cancel", "Cancelar");
+    dialog.add_response("ok", confirm_label);
+    dialog.set_response_appearance("ok", adw::ResponseAppearance::Suggested);
+    dialog.set_default_response(Some("ok"));
+    dialog.set_close_response("cancel");
+
+    let entry_clone = entry.clone();
+    dialog.connect_response(None, move |dlg, resp| {
+        if resp == "ok" {
+            let value = entry_clone.text().trim().to_string();
+            if !value.is_empty() {
+                on_confirm(value);
+            }
+        }
+        dlg.close();
+    });
+
+    dialog.present();
+    entry.grab_focus();
+}
+
+#[allow(deprecated)]
+fn confirm_destructive_dialog<F>(
+    parent: &impl IsA<gtk4::Widget>,
+    heading: &str,
+    body: &str,
+    confirm_label: &str,
+    on_confirm: F,
+) where
+    F: Fn() + 'static,
+{
+    let parent_win = parent
+        .root()
+        .and_then(|r| r.downcast::<gtk4::Window>().ok());
+    let dialog = adw::MessageDialog::builder()
+        .heading(heading)
+        .body(body)
+        .modal(true)
+        .build();
+    if let Some(ref win) = parent_win {
+        dialog.set_transient_for(Some(win));
+    }
+
+    dialog.add_response("cancel", "Cancelar");
+    dialog.add_response("confirm", confirm_label);
+    dialog.set_response_appearance("confirm", adw::ResponseAppearance::Destructive);
+    dialog.set_default_response(Some("cancel"));
+    dialog.set_close_response("cancel");
+
+    dialog.connect_response(None, move |dlg, resp| {
+        if resp == "confirm" {
+            on_confirm();
+        }
+        dlg.close();
+    });
+
+    dialog.present();
 }
 
 fn format_relative_time(timestamp: i64, now_unix: i64) -> String {
