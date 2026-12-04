@@ -205,6 +205,7 @@ template $TineWindow : Adw.ApplicationWindow {
 
                 child: Gtk.ListView commits_list_view {
                   single-click-activate: false;
+                  styles ["commits-list"]
                 };
               };
 
@@ -253,28 +254,41 @@ template $TineWindow : Adw.ApplicationWindow {
                         }
 
                         Gtk.Box {
-                          orientation: vertical;
-                          spacing: 4;
+                          orientation: horizontal;
+                          spacing: 12;
+                          valign: center;
 
-                          Gtk.Label detail_author_label {
-                            label: "";
-                            xalign: 0;
-                            selectable: true;
-                            styles ["caption", "dim-label"]
+                          Adw.Avatar detail_author_avatar {
+                            size: 38;
+                            show-initials: true;
+                            text: "";
                           }
 
-                          Gtk.Label detail_sha_label {
-                            label: "";
-                            xalign: 0;
-                            selectable: true;
-                            styles ["caption", "dim-label", "commit-sha"]
-                          }
+                          Gtk.Box {
+                            orientation: vertical;
+                            spacing: 3;
+                            hexpand: true;
 
-                          Gtk.Label detail_parents_label {
-                            label: "";
-                            xalign: 0;
-                            selectable: true;
-                            styles ["caption", "dim-label", "commit-sha"]
+                            Gtk.Label detail_author_label {
+                              label: "";
+                              xalign: 0;
+                              selectable: true;
+                              styles ["caption"]
+                            }
+
+                            Gtk.Label detail_sha_label {
+                              label: "";
+                              xalign: 0;
+                              selectable: true;
+                              styles ["caption", "dim-label", "commit-sha"]
+                            }
+
+                            Gtk.Label detail_parents_label {
+                              label: "";
+                              xalign: 0;
+                              selectable: true;
+                              styles ["caption", "dim-label", "commit-sha"]
+                            }
                           }
                         }
 

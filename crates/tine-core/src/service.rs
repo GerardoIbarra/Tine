@@ -3,6 +3,7 @@ use std::thread;
 
 use async_channel::{Receiver, Sender};
 
+use crate::avatar::fetch_avatar_bytes;
 use crate::git::cli::GitCliRunner;
 use crate::git::reader::{GitReader, DEFAULT_COMMIT_LIMIT};
 use crate::model::{CommitDetail, RepoSnapshot};
@@ -14,6 +15,7 @@ pub enum RepoCommand {
     OpenRepo { path: PathBuf },
     Refresh,
     LoadCommitDetail { commit_id: String },
+    LoadAvatars { emails: Vec<String> },
     CheckUpdates { force: bool },
     InstallUpdate(UpdateInfo),
     Shutdown,
@@ -24,6 +26,7 @@ pub enum RepoCommand {
 pub enum RepoEvent {
     RepoLoaded(RepoSnapshot),
     CommitDetailLoaded(CommitDetail),
+    AvatarLoaded { email: String, bytes: Vec<u8> },
     UpdateAvailable(UpdateInfo),
     UpdateUpToDate,
     UpdateInstalled { exe_path: PathBuf, version: String },
@@ -53,6 +56,12 @@ impl RepoHandle {
 
     pub fn load_commit_detail(&self, commit_id: String) {
         self.send(RepoCommand::LoadCommitDetail { commit_id });
+    }
+
+    pub fn load_avatars(&self, emails: Vec<String>) {
+        if !emails.is_empty() {
+            self.send(RepoCommand::LoadAvatars { emails });
+        }
     }
 
     pub fn check_updates(&self, force: bool) {
@@ -143,6 +152,22 @@ async fn run_loop(cmd_rx: Receiver<RepoCommand>, evt_tx: Sender<RepoEvent>) {
                         }
                     }
                 }
+            }
+            RepoCommand::LoadAvatars { emails } => {
+                let tx = evt_tx.clone();
+                tokio::spawn(async move {
+                    for email in emails {
+                        if let Some(bytes) = fetch_avatar_bytes(&email).await {
+                            if tx
+                                .send(RepoEvent::AvatarLoaded { email, bytes })
+                                .await
+                                .is_err()
+                            {
+                                break;
+                            }
+                        }
+                    }
+                });
             }
             RepoCommand::CheckUpdates { force } => match check_for_updates(CURRENT_VERSION).await {
                 Ok(Some(info)) => {

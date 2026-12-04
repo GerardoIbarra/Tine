@@ -1,3 +1,4 @@
+mod graph_cell;
 pub mod window;
 
 use std::path::PathBuf;
