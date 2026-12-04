@@ -21,6 +21,6 @@ priority = "optional"
 depends = "$auto, git"
 assets = [
     ["target/release/tine-app", "usr/bin/tine-app", "755"],
-    ["data/io.github.gerardoibarra.Tine.desktop.in", "usr/share/applications/io.github.gerardoibarra.Tine.desktop", "644"],
-    ["data/icons/hicolor/scalable/apps/io.github.gerardoibarra.Tine.svg", "usr/share/icons/hicolor/scalable/apps/io.github.gerardoibarra.Tine.svg", "644"],
+    ["../../data/io.github.gerardoibarra.Tine.desktop.in", "usr/share/applications/io.github.gerardoibarra.Tine.desktop", "644"],
+    ["../../data/icons/hicolor/scalable/apps/io.github.gerardoibarra.Tine.svg", "usr/share/icons/hicolor/scalable/apps/io.github.gerardoibarra.Tine.svg", "644"],
 ]
