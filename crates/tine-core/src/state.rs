@@ -54,9 +54,12 @@ impl AppState {
         if let Some(xdg) = env::var_os("XDG_CONFIG_HOME").filter(|v| !v.is_empty()) {
             return Some(PathBuf::from(xdg).join("tine").join("state.json"));
         }
-        env::var_os("HOME")
-            .filter(|v| !v.is_empty())
-            .map(|home| PathBuf::from(home).join(".config").join("tine").join("state.json"))
+        env::var_os("HOME").filter(|v| !v.is_empty()).map(|home| {
+            PathBuf::from(home)
+                .join(".config")
+                .join("tine")
+                .join("state.json")
+        })
     }
 
     /// Load state from the default XDG path, falling back to an empty state on error.
@@ -99,8 +102,8 @@ impl AppState {
         if let Some(parent) = path.parent() {
             fs::create_dir_all(parent)?;
         }
-        let json = serde_json::to_string_pretty(self)
-            .map_err(|err| CoreError::State(err.to_string()))?;
+        let json =
+            serde_json::to_string_pretty(self).map_err(|err| CoreError::State(err.to_string()))?;
         fs::write(path, json)?;
         Ok(())
     }
@@ -127,7 +130,11 @@ mod tests {
         state.record_repo(existing.clone());
         assert_eq!(state.last_repo(), Some(existing.as_path()));
         assert_eq!(
-            state.recent_repos.iter().filter(|p| **p == existing).count(),
+            state
+                .recent_repos
+                .iter()
+                .filter(|p| **p == existing)
+                .count(),
             1
         );
     }
