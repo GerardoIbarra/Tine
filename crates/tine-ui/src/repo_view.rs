@@ -13,10 +13,10 @@ use gtk4::subclass::prelude::*;
 use libadwaita as adw;
 use libadwaita::prelude::*;
 use tine_core::{
-    compute_graph_layout, compute_repo_stats, list_contributors, parse_side_by_side_diff, AppState,
-    CommitDetail, CommitSummary, DateRangePreset, DiffLineKind, DiffSideLine, FileChangeStatus,
-    GraphRowLayout, RefInfo, RefKind, RepoHandle, RepoSnapshot, StatsCommitEntry, StatsFilter,
-    WorkingFile, WorkingTreeStatus,
+    compute_repo_stats, list_contributors, parse_side_by_side_diff, AppState, CommitDetail,
+    CommitSummary, DateRangePreset, DiffLineKind, DiffSideLine, FileChangeStatus,
+    GraphLayoutEngine, GraphRowLayout, RefInfo, RefKind, RepoHandle, RepoSnapshot,
+    StatsCommitEntry, StatsFilter, WorkingFile, WorkingTreeStatus, DEFAULT_COMMIT_LIMIT,
 };
 
 use crate::graph_cell::GraphCell;
@@ -28,7 +28,7 @@ pub type SharedAvatarCache = Rc<RefCell<HashMap<String, gdk::Texture>>>;
 struct CommitRowData {
     commit: CommitSummary,
     graph: GraphRowLayout,
-    total_lanes: usize,
+    total_lanes: Rc<Cell<usize>>,
 }
 
 mod imp {
@@ -57,7 +57,15 @@ mod imp {
         pub tags_list: TemplateChild<gtk4::ListBox>,
 
         #[template_child]
+        pub commits_scroll: TemplateChild<gtk4::ScrolledWindow>,
+        #[template_child]
         pub commits_list_view: TemplateChild<gtk4::ListView>,
+        #[template_child]
+        pub commits_load_more_bar: TemplateChild<gtk4::Box>,
+        #[template_child]
+        pub commits_load_more_label: TemplateChild<gtk4::Label>,
+        #[template_child]
+        pub commits_load_more_button: TemplateChild<gtk4::Button>,
         #[template_child]
         pub detail_summary_label: TemplateChild<gtk4::Label>,
         #[template_child]
@@ -170,6 +178,11 @@ mod imp {
         pub selected_wt_file: RefCell<Option<(String, bool)>>,
         pub remote_web_url: RefCell<Option<String>>,
         pub active_popover: RefCell<Option<gtk4::Popover>>,
+        pub graph_engine: RefCell<GraphLayoutEngine>,
+        pub graph_total_lanes: Rc<Cell<usize>>,
+        pub loaded_commits_count: Cell<usize>,
+        pub has_more_commits: Cell<bool>,
+        pub loading_more_commits: Cell<bool>,
     }
 
     #[glib::object_subclass]
@@ -370,28 +383,120 @@ impl TineRepoView {
         imp.repo_name.replace(snapshot.summary.name);
         imp.head_branch.replace(snapshot.summary.head_branch);
 
-        imp.commits_count_label
-            .set_label(&format!("All Commits ({})", snapshot.commits.len()));
+        let count = snapshot.commits.len();
+        imp.loaded_commits_count.set(count);
+        imp.has_more_commits.set(snapshot.has_more_commits);
+        imp.loading_more_commits.set(false);
+
+        self.update_commits_count_label();
+        self.update_load_more_bar();
 
         imp.all_refs.replace(snapshot.refs);
         self.rebuild_sidebar_refs();
 
         if let Some(store) = imp.commits_store.get() {
             store.remove_all();
-            let graph_rows = compute_graph_layout(&snapshot.commits);
-            let total_lanes = graph_rows.iter().map(|r| r.lane_count).max().unwrap_or(1);
+            let mut engine = GraphLayoutEngine::new();
+            let graph_rows = engine.push_batch(&snapshot.commits);
+            imp.graph_engine.replace(engine);
+
+            let max_lanes = graph_rows.iter().map(|r| r.lane_count).max().unwrap_or(1);
+            imp.graph_total_lanes.set(max_lanes);
 
             let first_commit = snapshot.commits.first().cloned();
             for (commit, graph) in snapshot.commits.into_iter().zip(graph_rows) {
                 store.append(&glib::BoxedAnyObject::new(CommitRowData {
                     commit,
                     graph,
-                    total_lanes,
+                    total_lanes: Rc::clone(&imp.graph_total_lanes),
                 }));
             }
             if let Some(commit) = first_commit {
                 self.select_commit(commit);
             }
+        }
+    }
+
+    pub fn append_commits_page(&self, commits: Vec<CommitSummary>, has_more: bool) {
+        let imp = self.imp();
+        imp.loading_more_commits.set(false);
+
+        if !commits.is_empty() {
+            let graph_rows = imp.graph_engine.borrow_mut().push_batch(&commits);
+            let old_max = imp.graph_total_lanes.get();
+            let new_max = graph_rows.iter().map(|r| r.lane_count).max().unwrap_or(1);
+            let grew = new_max > old_max;
+            if grew {
+                imp.graph_total_lanes.set(new_max);
+            }
+
+            if let Some(store) = imp.commits_store.get() {
+                let added = commits.len();
+                for (commit, graph) in commits.into_iter().zip(graph_rows) {
+                    store.append(&glib::BoxedAnyObject::new(CommitRowData {
+                        commit,
+                        graph,
+                        total_lanes: Rc::clone(&imp.graph_total_lanes),
+                    }));
+                }
+                imp.loaded_commits_count
+                    .set(imp.loaded_commits_count.get() + added);
+            }
+
+            if grew {
+                imp.commits_list_view.queue_resize();
+            }
+        }
+
+        imp.has_more_commits.set(has_more);
+        self.update_commits_count_label();
+        self.update_load_more_bar();
+    }
+
+    pub fn reset_loading_more(&self) {
+        self.imp().loading_more_commits.set(false);
+        self.update_load_more_bar();
+    }
+
+    fn update_commits_count_label(&self) {
+        let imp = self.imp();
+        let count = imp.loaded_commits_count.get();
+        let suffix = if imp.has_more_commits.get() { "+" } else { "" };
+        imp.commits_count_label
+            .set_label(&format!("All Commits ({count}{suffix})"));
+    }
+
+    fn update_load_more_bar(&self) {
+        let imp = self.imp();
+        let has_more = imp.has_more_commits.get();
+        imp.commits_load_more_bar.set_visible(has_more);
+        if has_more {
+            let count = imp.loaded_commits_count.get();
+            imp.commits_load_more_label
+                .set_label(&format!("Mostrando {count} commits · baja para cargar más"));
+            let loading = imp.loading_more_commits.get();
+            imp.commits_load_more_button.set_sensitive(!loading);
+            imp.commits_load_more_button.set_label(if loading {
+                "Cargando…"
+            } else {
+                "Cargar +500"
+            });
+        }
+    }
+
+    fn request_load_more_commits(&self) {
+        let imp = self.imp();
+        if !imp.has_more_commits.get() || imp.loading_more_commits.get() {
+            return;
+        }
+        let path = self.root_path();
+        if path.as_os_str().is_empty() {
+            return;
+        }
+        imp.loading_more_commits.set(true);
+        self.update_load_more_bar();
+        if let Some(handle) = imp.repo_handle.get() {
+            handle.load_more_commits(path, imp.loaded_commits_count.get(), DEFAULT_COMMIT_LIMIT);
         }
     }
 
@@ -1156,7 +1261,7 @@ impl TineRepoView {
             let Some(graph) = row.first_child().and_downcast::<GraphCell>() else {
                 return;
             };
-            graph.set_layout(row_data.graph.clone(), row_data.total_lanes);
+            graph.set_layout(row_data.graph.clone(), row_data.total_lanes.get());
 
             let Some(refs_box) = graph.next_sibling().and_downcast::<gtk4::Box>() else {
                 return;
@@ -1230,6 +1335,26 @@ impl TineRepoView {
         imp.commits_list_view.set_model(Some(&selection));
         imp.commits_list_view.set_factory(Some(&factory));
         let _ = imp.commits_store.set(store);
+
+        let view_weak = self.downgrade();
+        imp.commits_scroll
+            .vadjustment()
+            .connect_value_changed(move |adj| {
+                if adj.upper() > adj.page_size()
+                    && adj.value() + adj.page_size() >= adj.upper() - 240.0
+                {
+                    if let Some(view) = view_weak.upgrade() {
+                        view.request_load_more_commits();
+                    }
+                }
+            });
+
+        let view_weak = self.downgrade();
+        imp.commits_load_more_button.connect_clicked(move |_| {
+            if let Some(view) = view_weak.upgrade() {
+                view.request_load_more_commits();
+            }
+        });
     }
 
     fn setup_ref_filter(&self) {

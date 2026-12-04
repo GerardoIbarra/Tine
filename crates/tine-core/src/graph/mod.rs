@@ -36,46 +36,76 @@ struct ActiveLane {
     color_index: usize,
 }
 
-/// Compute per-row graph geometry for a topologically ordered list of commits (newest first).
+/// Stateful commit-graph lane-assignment engine supporting incremental batch loading.
 ///
 /// Continuity guarantee: every `to_lane` in row `i`'s `bottom_edges` matches a `from_lane`
-/// in row `i + 1`'s `top_edges`, so vertical lines and curves connect seamlessly across rows.
-pub fn compute_graph_layout(commits: &[CommitSummary]) -> Vec<GraphRowLayout> {
-    let mut active_lanes: Vec<Option<ActiveLane>> = Vec::new();
-    let mut next_color: usize = 0;
-    let mut rows = Vec::with_capacity(commits.len());
+/// in row `i + 1`'s `top_edges`, even across separate `push_batch` calls.
+#[derive(Debug, Default, Clone)]
+pub struct GraphLayoutEngine {
+    active_lanes: Vec<Option<ActiveLane>>,
+    next_color: usize,
+}
 
-    for commit in commits {
-        let mut top_edges = Vec::new();
-        let mut bottom_edges = Vec::new();
+impl GraphLayoutEngine {
+    pub fn new() -> Self {
+        Self::default()
+    }
 
-        // 1. Find all active lanes expecting this commit.
-        let matching_lanes: Vec<usize> = active_lanes
-            .iter()
-            .enumerate()
-            .filter_map(|(idx, slot)| {
-                slot.as_ref()
-                    .filter(|lane| lane.expected_commit_id == commit.id)
-                    .map(|_| idx)
-            })
-            .collect();
+    /// Compute graph rows for the next batch of commits in topological order (newest first).
+    pub fn push_batch(&mut self, commits: &[CommitSummary]) -> Vec<GraphRowLayout> {
+        let mut rows = Vec::with_capacity(commits.len());
 
-        let (commit_lane, commit_color) = if let Some(&primary_lane) = matching_lanes.first() {
-            let color = active_lanes[primary_lane]
-                .as_ref()
-                .map(|l| l.color_index)
-                .unwrap_or(0);
+        for commit in commits {
+            let mut top_edges = Vec::new();
+            let mut bottom_edges = Vec::new();
 
-            // Every currently active lane enters the top of this row.
-            for (idx, slot) in active_lanes.iter().enumerate() {
-                if let Some(lane) = slot {
-                    if lane.expected_commit_id == commit.id {
-                        top_edges.push(GraphEdge {
-                            from_lane: idx,
-                            to_lane: primary_lane,
-                            color_index: lane.color_index,
-                        });
-                    } else {
+            // 1. Find all active lanes expecting this commit.
+            let matching_lanes: Vec<usize> = self
+                .active_lanes
+                .iter()
+                .enumerate()
+                .filter_map(|(idx, slot)| {
+                    slot.as_ref()
+                        .filter(|lane| lane.expected_commit_id == commit.id)
+                        .map(|_| idx)
+                })
+                .collect();
+
+            let (commit_lane, commit_color) = if let Some(&primary_lane) = matching_lanes.first() {
+                let color = self.active_lanes[primary_lane]
+                    .as_ref()
+                    .map(|l| l.color_index)
+                    .unwrap_or(0);
+
+                // Every currently active lane enters the top of this row.
+                for (idx, slot) in self.active_lanes.iter().enumerate() {
+                    if let Some(lane) = slot {
+                        if lane.expected_commit_id == commit.id {
+                            top_edges.push(GraphEdge {
+                                from_lane: idx,
+                                to_lane: primary_lane,
+                                color_index: lane.color_index,
+                            });
+                        } else {
+                            top_edges.push(GraphEdge {
+                                from_lane: idx,
+                                to_lane: idx,
+                                color_index: lane.color_index,
+                            });
+                        }
+                    }
+                }
+
+                // Vacate all lanes that converged on this commit.
+                for idx in matching_lanes {
+                    self.active_lanes[idx] = None;
+                }
+
+                (primary_lane, color)
+            } else {
+                // New branch tip (not expected by any child above).
+                for (idx, slot) in self.active_lanes.iter().enumerate() {
+                    if let Some(lane) = slot {
                         top_edges.push(GraphEdge {
                             from_lane: idx,
                             to_lane: idx,
@@ -83,19 +113,17 @@ pub fn compute_graph_layout(commits: &[CommitSummary]) -> Vec<GraphRowLayout> {
                         });
                     }
                 }
-            }
 
-            // Vacate all lanes that converged on this commit.
-            for idx in matching_lanes {
-                active_lanes[idx] = None;
-            }
+                let lane_idx = allocate_lane(&mut self.active_lanes);
+                let color = self.next_color;
+                self.next_color = self.next_color.wrapping_add(1);
+                (lane_idx, color)
+            };
 
-            (primary_lane, color)
-        } else {
-            // New branch tip (not expected by any child above).
-            for (idx, slot) in active_lanes.iter().enumerate() {
+            // 2. All remaining active lanes pass straight through the bottom half.
+            for (idx, slot) in self.active_lanes.iter().enumerate() {
                 if let Some(lane) = slot {
-                    top_edges.push(GraphEdge {
+                    bottom_edges.push(GraphEdge {
                         from_lane: idx,
                         to_lane: idx,
                         color_index: lane.color_index,
@@ -103,101 +131,93 @@ pub fn compute_graph_layout(commits: &[CommitSummary]) -> Vec<GraphRowLayout> {
                 }
             }
 
-            let lane_idx = allocate_lane(&mut active_lanes);
-            let color = next_color;
-            next_color = next_color.wrapping_add(1);
-            (lane_idx, color)
-        };
-
-        // 2. All remaining active lanes pass straight through the bottom half.
-        for (idx, slot) in active_lanes.iter().enumerate() {
-            if let Some(lane) = slot {
-                bottom_edges.push(GraphEdge {
-                    from_lane: idx,
-                    to_lane: idx,
-                    color_index: lane.color_index,
+            // 3. Route outgoing edges from `commit_lane` to each parent.
+            for (parent_idx, parent_id) in commit.parent_ids.iter().enumerate() {
+                let existing_lane = self.active_lanes.iter().position(|slot| {
+                    slot.as_ref()
+                        .is_some_and(|lane| lane.expected_commit_id == *parent_id)
                 });
-            }
-        }
 
-        // 3. Route outgoing edges from `commit_lane` to each parent.
-        for (parent_idx, parent_id) in commit.parent_ids.iter().enumerate() {
-            let existing_lane = active_lanes.iter().position(|slot| {
-                slot.as_ref()
-                    .is_some_and(|lane| lane.expected_commit_id == *parent_id)
-            });
-
-            if parent_idx == 0 {
-                // Keep the main line straight if any existing lane for this parent is further right;
-                // the rightward lane will curve back cleanly when we reach `parent_id`.
-                if let Some(target_lane) = existing_lane.filter(|&l| l <= commit_lane) {
+                if parent_idx == 0 {
+                    // Keep the main line straight if any existing lane for this parent is further right;
+                    // the rightward lane will curve back cleanly when we reach `parent_id`.
+                    if let Some(target_lane) = existing_lane.filter(|&l| l <= commit_lane) {
+                        bottom_edges.push(GraphEdge {
+                            from_lane: commit_lane,
+                            to_lane: target_lane,
+                            color_index: commit_color,
+                        });
+                    } else {
+                        self.active_lanes[commit_lane] = Some(ActiveLane {
+                            expected_commit_id: parent_id.clone(),
+                            color_index: commit_color,
+                        });
+                        bottom_edges.push(GraphEdge {
+                            from_lane: commit_lane,
+                            to_lane: commit_lane,
+                            color_index: commit_color,
+                        });
+                    }
+                } else if let Some(target_lane) = existing_lane {
+                    let edge_color = self.active_lanes[target_lane]
+                        .as_ref()
+                        .map(|l| l.color_index)
+                        .unwrap_or(commit_color);
                     bottom_edges.push(GraphEdge {
                         from_lane: commit_lane,
                         to_lane: target_lane,
-                        color_index: commit_color,
+                        color_index: edge_color,
                     });
                 } else {
-                    active_lanes[commit_lane] = Some(ActiveLane {
+                    // Merge parent opens a new lane with a distinct color.
+                    let new_lane = allocate_lane(&mut self.active_lanes);
+                    let branch_color = self.next_color;
+                    self.next_color = self.next_color.wrapping_add(1);
+                    self.active_lanes[new_lane] = Some(ActiveLane {
                         expected_commit_id: parent_id.clone(),
-                        color_index: commit_color,
+                        color_index: branch_color,
                     });
                     bottom_edges.push(GraphEdge {
                         from_lane: commit_lane,
-                        to_lane: commit_lane,
-                        color_index: commit_color,
+                        to_lane: new_lane,
+                        color_index: branch_color,
                     });
                 }
-            } else if let Some(target_lane) = existing_lane {
-                let edge_color = active_lanes[target_lane]
-                    .as_ref()
-                    .map(|l| l.color_index)
-                    .unwrap_or(commit_color);
-                bottom_edges.push(GraphEdge {
-                    from_lane: commit_lane,
-                    to_lane: target_lane,
-                    color_index: edge_color,
-                });
-            } else {
-                // Merge parent opens a new lane with a distinct color.
-                let new_lane = allocate_lane(&mut active_lanes);
-                let branch_color = next_color;
-                next_color = next_color.wrapping_add(1);
-                active_lanes[new_lane] = Some(ActiveLane {
-                    expected_commit_id: parent_id.clone(),
-                    color_index: branch_color,
-                });
-                bottom_edges.push(GraphEdge {
-                    from_lane: commit_lane,
-                    to_lane: new_lane,
-                    color_index: branch_color,
-                });
             }
+
+            // Trim trailing empty slots so the graph stays compact.
+            while matches!(self.active_lanes.last(), Some(None)) {
+                self.active_lanes.pop();
+            }
+
+            let max_lane = top_edges
+                .iter()
+                .chain(bottom_edges.iter())
+                .flat_map(|e| [e.from_lane, e.to_lane])
+                .chain(std::iter::once(commit_lane))
+                .max()
+                .unwrap_or(0);
+
+            rows.push(GraphRowLayout {
+                lane: commit_lane,
+                color_index: commit_color,
+                top_edges,
+                bottom_edges,
+                lane_count: max_lane + 1,
+                is_merge: commit.parent_ids.len() > 1,
+            });
         }
 
-        // Trim trailing empty slots so the graph stays compact.
-        while matches!(active_lanes.last(), Some(None)) {
-            active_lanes.pop();
-        }
-
-        let max_lane = top_edges
-            .iter()
-            .chain(bottom_edges.iter())
-            .flat_map(|e| [e.from_lane, e.to_lane])
-            .chain(std::iter::once(commit_lane))
-            .max()
-            .unwrap_or(0);
-
-        rows.push(GraphRowLayout {
-            lane: commit_lane,
-            color_index: commit_color,
-            top_edges,
-            bottom_edges,
-            lane_count: max_lane + 1,
-            is_merge: commit.parent_ids.len() > 1,
-        });
+        rows
     }
+}
 
-    rows
+/// Compute per-row graph geometry for a topologically ordered list of commits (newest first).
+///
+/// Continuity guarantee: every `to_lane` in row `i`'s `bottom_edges` matches a `from_lane`
+/// in row `i + 1`'s `top_edges`, so vertical lines and curves connect seamlessly across rows.
+pub fn compute_graph_layout(commits: &[CommitSummary]) -> Vec<GraphRowLayout> {
+    GraphLayoutEngine::new().push_batch(commits)
 }
 
 fn allocate_lane(active_lanes: &mut Vec<Option<ActiveLane>>) -> usize {
@@ -276,5 +296,22 @@ mod tests {
     #[test]
     fn empty_commits_returns_empty_layout() {
         assert!(compute_graph_layout(&[]).is_empty());
+    }
+
+    #[test]
+    fn incremental_batches_match_full_layout() {
+        let commits = vec![
+            make_commit("m1", &["a1", "b1"]),
+            make_commit("b1", &["base"]),
+            make_commit("a1", &["base"]),
+            make_commit("base", &[]),
+        ];
+
+        let full = compute_graph_layout(&commits);
+        let mut engine = GraphLayoutEngine::new();
+        let mut incremental = engine.push_batch(&commits[..2]);
+        incremental.extend(engine.push_batch(&commits[2..]));
+
+        assert_eq!(incremental, full);
     }
 }

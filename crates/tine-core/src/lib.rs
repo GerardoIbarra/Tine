@@ -15,9 +15,9 @@ pub mod watcher;
 
 pub use diff::{parse_side_by_side_diff, DiffLineKind, DiffSideLine, SideBySideRow};
 pub use error::{CoreError, Result};
-pub use git::reader::GitReader;
+pub use git::reader::{GitReader, DEFAULT_COMMIT_LIMIT};
 pub use github::GithubProfile;
-pub use graph::{compute_graph_layout, GraphEdge, GraphRowLayout};
+pub use graph::{compute_graph_layout, GraphEdge, GraphLayoutEngine, GraphRowLayout};
 pub use model::{
     ChangedFile, CommitDetail, CommitSummary, FileChangeStatus, RefInfo, RefKind, RepoSnapshot,
     RepoSummary, WorkingFile, WorkingTreeStatus,

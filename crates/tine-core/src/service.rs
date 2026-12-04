@@ -7,7 +7,7 @@ use crate::avatar::fetch_avatar_bytes;
 use crate::git::cli::GitCliRunner;
 use crate::git::reader::{GitReader, DEFAULT_COMMIT_LIMIT};
 use crate::github::{self, GithubProfile};
-use crate::model::{CommitDetail, RepoSnapshot, WorkingTreeStatus};
+use crate::model::{CommitDetail, CommitSummary, RepoSnapshot, WorkingTreeStatus};
 use crate::stats::{discover_git_repos, PersonalRepoData, StatsCommitEntry};
 use crate::updater::{check_for_updates, download_and_apply_update, UpdateInfo, CURRENT_VERSION};
 
@@ -19,6 +19,11 @@ pub enum RepoCommand {
     },
     Refresh {
         path: PathBuf,
+    },
+    LoadMoreCommits {
+        path: PathBuf,
+        skip: usize,
+        limit: usize,
     },
     LoadCommitDetail {
         path: PathBuf,
@@ -105,6 +110,11 @@ pub enum RepoCommand {
 #[derive(Debug, Clone)]
 pub enum RepoEvent {
     RepoLoaded(RepoSnapshot),
+    MoreCommitsLoaded {
+        repo_path: PathBuf,
+        commits: Vec<CommitSummary>,
+        has_more: bool,
+    },
     CommitDetailLoaded {
         repo_path: PathBuf,
         detail: CommitDetail,
@@ -170,6 +180,10 @@ impl RepoHandle {
 
     pub fn refresh(&self, path: PathBuf) {
         self.send(RepoCommand::Refresh { path });
+    }
+
+    pub fn load_more_commits(&self, path: PathBuf, skip: usize, limit: usize) {
+        self.send(RepoCommand::LoadMoreCommits { path, skip, limit });
     }
 
     pub fn load_commit_detail(&self, path: PathBuf, commit_id: String) {
@@ -346,6 +360,22 @@ async fn run_loop(cmd_rx: Receiver<RepoCommand>, evt_tx: Sender<RepoEvent>) {
                             .send(RepoEvent::RemoteWebUrlLoaded {
                                 repo_path: root,
                                 url,
+                            })
+                            .await;
+                    }
+                    Err(msg) => {
+                        let _ = evt_tx.send(RepoEvent::Error(msg)).await;
+                    }
+                }
+            }
+            RepoCommand::LoadMoreCommits { path, skip, limit } => {
+                match load_commits_page(path.clone(), skip, limit).await {
+                    Ok((commits, has_more)) => {
+                        let _ = evt_tx
+                            .send(RepoEvent::MoreCommitsLoaded {
+                                repo_path: path,
+                                commits,
+                                has_more,
                             })
                             .await;
                     }
@@ -686,6 +716,21 @@ async fn load_snapshot(path: PathBuf) -> Result<RepoSnapshot, String> {
     tokio::task::spawn_blocking(move || {
         let reader = GitReader::open(&path)?;
         reader.snapshot(DEFAULT_COMMIT_LIMIT)
+    })
+    .await
+    .map_err(|err| format!("error interno del worker: {err}"))?
+    .map_err(|err| err.to_string())
+}
+
+async fn load_commits_page(
+    path: PathBuf,
+    skip: usize,
+    limit: usize,
+) -> Result<(Vec<CommitSummary>, bool), String> {
+    tokio::task::spawn_blocking(move || {
+        let reader = GitReader::open(&path)?;
+        let refs = reader.list_refs()?;
+        reader.list_commits_page(&refs, skip, limit)
     })
     .await
     .map_err(|err| format!("error interno del worker: {err}"))?

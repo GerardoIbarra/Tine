@@ -53,6 +53,7 @@ pub struct RepoSnapshot {
     pub summary: RepoSummary,
     pub refs: Vec<RefInfo>,
     pub commits: Vec<CommitSummary>,
+    pub has_more_commits: bool,
 }
 
 /// Change type for a file touched by a commit.

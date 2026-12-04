@@ -530,6 +530,31 @@ impl TineWindow {
                 self.rebuild_recent_repos_list();
                 self.apply_repo_snapshot(snapshot);
             }
+            RepoEvent::MoreCommitsLoaded {
+                repo_path,
+                commits,
+                has_more,
+            } => {
+                let mut emails_to_fetch = Vec::new();
+                {
+                    let mut requested = self.imp().requested_avatars.borrow_mut();
+                    for commit in &commits {
+                        let key = commit.author_email.trim().to_lowercase();
+                        if !key.is_empty() && requested.insert(key.clone()) {
+                            emails_to_fetch.push(key);
+                            if emails_to_fetch.len() >= 50 {
+                                break;
+                            }
+                        }
+                    }
+                }
+                if let Some(handle) = self.imp().repo_handle.get() {
+                    handle.load_avatars(emails_to_fetch);
+                }
+                if let Some((_, view)) = self.find_tab_by_path(&repo_path) {
+                    view.append_commits_page(commits, has_more);
+                }
+            }
             RepoEvent::CommitDetailLoaded { repo_path, detail } => {
                 self.apply_commit_detail(&repo_path, detail);
             }
@@ -612,6 +637,9 @@ impl TineWindow {
             RepoEvent::Error(msg) => {
                 tracing::warn!(%msg, "repo service reported an error");
                 self.imp().update_action_button.set_sensitive(true);
+                if let Some(view) = self.active_repo_view() {
+                    view.reset_loading_more();
+                }
                 self.show_toast(&msg);
             }
         }

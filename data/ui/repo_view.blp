@@ -266,14 +266,42 @@ template $TineRepoView : Gtk.Box {
       shrink-start-child: false;
       shrink-end-child: false;
 
-      start-child: Gtk.ScrolledWindow {
+      start-child: Gtk.Box {
+        orientation: vertical;
         vexpand: true;
         hexpand: true;
 
-        child: Gtk.ListView commits_list_view {
-          single-click-activate: false;
-          styles ["commits-list"]
-        };
+        Gtk.ScrolledWindow commits_scroll {
+          vexpand: true;
+          hexpand: true;
+
+          child: Gtk.ListView commits_list_view {
+            single-click-activate: false;
+            styles ["commits-list"]
+          };
+        }
+
+        Gtk.Box commits_load_more_bar {
+          orientation: horizontal;
+          visible: false;
+          spacing: 8;
+          margin-top: 4;
+          margin-bottom: 4;
+          margin-start: 10;
+          margin-end: 10;
+
+          Gtk.Label commits_load_more_label {
+            label: "";
+            xalign: 0;
+            hexpand: true;
+            styles ["caption", "dim-label"]
+          }
+
+          Gtk.Button commits_load_more_button {
+            label: "Cargar +500";
+            styles ["flat"]
+          }
+        }
       };
 
       end-child: Gtk.Box inspector_box {

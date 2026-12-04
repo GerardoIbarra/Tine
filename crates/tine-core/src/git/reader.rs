@@ -56,11 +56,12 @@ impl GitReader {
     pub fn snapshot(&self, limit: usize) -> Result<RepoSnapshot> {
         let summary = self.summary()?;
         let refs = self.list_refs()?;
-        let commits = self.list_commits(&refs, limit)?;
+        let (commits, has_more_commits) = self.list_commits_page(&refs, 0, limit)?;
         Ok(RepoSnapshot {
             summary,
             refs,
             commits,
+            has_more_commits,
         })
     }
 
@@ -124,6 +125,16 @@ impl GitReader {
 
     /// Walk commits reachable from `HEAD` and all known branch/tag tips, sorted by commit time.
     pub fn list_commits(&self, refs: &[RefInfo], limit: usize) -> Result<Vec<CommitSummary>> {
+        self.list_commits_page(refs, 0, limit).map(|(c, _)| c)
+    }
+
+    /// Walk a page of commits skipping `skip` entries and returning `(commits, has_more)`.
+    pub fn list_commits_page(
+        &self,
+        refs: &[RefInfo],
+        skip: usize,
+        limit: usize,
+    ) -> Result<(Vec<CommitSummary>, bool)> {
         let mut ref_map: HashMap<&str, Vec<RefInfo>> = HashMap::new();
         for r in refs {
             ref_map
@@ -156,7 +167,7 @@ impl GitReader {
         }
 
         if tips.is_empty() {
-            return Ok(Vec::new());
+            return Ok((Vec::new(), false));
         }
 
         let walk = self
@@ -169,7 +180,7 @@ impl GitReader {
             .map_err(|e| CoreError::HeadRead(e.to_string()))?;
 
         let mut commits = Vec::new();
-        for info in walk.take(limit) {
+        for info in walk.skip(skip).take(limit.saturating_add(1)) {
             let Ok(info) = info else {
                 continue;
             };
@@ -231,7 +242,12 @@ impl GitReader {
             });
         }
 
-        Ok(commits)
+        let has_more = commits.len() > limit;
+        if has_more {
+            commits.truncate(limit);
+        }
+
+        Ok((commits, has_more))
     }
 }
 
@@ -297,5 +313,48 @@ mod tests {
         assert_eq!(snapshot.commits[0].author_name, "Test Dev");
         assert!(!snapshot.refs.is_empty());
         assert!(!snapshot.commits[0].refs.is_empty());
+        assert!(!snapshot.has_more_commits);
+    }
+
+    #[test]
+    fn list_commits_page_paginates_history() {
+        let dir = tempfile::tempdir().expect("create temp dir");
+        gix::init(dir.path()).expect("init git repo");
+
+        for (file, msg) in [("a.txt", "first commit"), ("b.txt", "second commit")] {
+            std::fs::write(dir.path().join(file), msg).expect("write file");
+            assert!(Command::new("git")
+                .current_dir(dir.path())
+                .args(["add", file])
+                .status()
+                .expect("git add")
+                .success());
+            assert!(Command::new("git")
+                .current_dir(dir.path())
+                .args([
+                    "-c",
+                    "user.name=Test Dev",
+                    "-c",
+                    "user.email=test@example.com",
+                    "commit",
+                    "-m",
+                    msg,
+                ])
+                .status()
+                .expect("git commit")
+                .success());
+        }
+
+        let reader = GitReader::open(dir.path()).expect("open repo");
+        let refs = reader.list_refs().expect("list refs");
+
+        let (page1, has_more1) = reader.list_commits_page(&refs, 0, 1).expect("page 1");
+        assert_eq!(page1.len(), 1);
+        assert!(has_more1);
+
+        let (page2, has_more2) = reader.list_commits_page(&refs, 1, 10).expect("page 2");
+        assert_eq!(page2.len(), 1);
+        assert!(!has_more2);
+        assert_ne!(page1[0].id, page2[0].id);
     }
 }
