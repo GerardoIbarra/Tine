@@ -9,6 +9,8 @@ pub struct StatsCommitEntry {
     pub author_name: String,
     pub author_email: String,
     pub timestamp: i64,
+    /// Author's timezone offset from UTC in seconds (e.g. `-21600` for `-0600`).
+    pub tz_offset_secs: i64,
     pub is_merge: bool,
 }
 
@@ -81,7 +83,8 @@ pub struct RepoStatsReport {
     pub contributors: Vec<ContributorStat>,
 }
 
-/// Parse `git log --format=%H%x1f%an%x1f%ae%x1f%at%x1f%P` output into `StatsCommitEntry` rows.
+/// Parse `git log --date=raw --format=%H%x1f%an%x1f%ae%x1f%ad%x1f%P` output into `StatsCommitEntry` rows.
+/// Also accepts plain Unix timestamps without timezone offset (`%at`).
 pub fn parse_stats_log(stdout: &str) -> Vec<StatsCommitEntry> {
     let mut out = Vec::new();
     for line in stdout.lines() {
@@ -91,10 +94,8 @@ pub fn parse_stats_log(stdout: &str) -> Vec<StatsCommitEntry> {
         };
         let author_name = parts.next().unwrap_or("Unknown").trim().to_string();
         let author_email = parts.next().unwrap_or("").trim().to_lowercase();
-        let timestamp = parts
-            .next()
-            .and_then(|s| s.trim().parse::<i64>().ok())
-            .unwrap_or(0);
+        let raw_date = parts.next().unwrap_or("").trim();
+        let (timestamp, tz_offset_secs) = parse_raw_git_date(raw_date);
         let parents = parts.next().unwrap_or("");
         let is_merge = parents.split_whitespace().count() > 1;
 
@@ -103,10 +104,35 @@ pub fn parse_stats_log(stdout: &str) -> Vec<StatsCommitEntry> {
             author_name,
             author_email,
             timestamp,
+            tz_offset_secs,
             is_merge,
         });
     }
     out
+}
+
+fn parse_raw_git_date(raw: &str) -> (i64, i64) {
+    let mut parts = raw.split_whitespace();
+    let ts = parts
+        .next()
+        .and_then(|s| s.parse::<i64>().ok())
+        .unwrap_or(0);
+    let offset = parts.next().and_then(parse_tz_offset).unwrap_or(0);
+    (ts, offset)
+}
+
+fn parse_tz_offset(tz: &str) -> Option<i64> {
+    if tz.len() != 5 {
+        return None;
+    }
+    let sign = match tz.as_bytes()[0] {
+        b'+' => 1,
+        b'-' => -1,
+        _ => return None,
+    };
+    let hours = tz[1..3].parse::<i64>().ok()?;
+    let mins = tz[3..5].parse::<i64>().ok()?;
+    Some(sign * (hours * 3_600 + mins * 60))
 }
 
 /// Return all unique contributors (sorted by total commits descending) for populating the filter dropdown.
@@ -181,14 +207,15 @@ pub fn compute_repo_stats(
     let mut latest_ts = i64::MIN;
 
     for entry in &filtered {
-        let day_index = entry.timestamp.div_euclid(86_400);
+        let local_ts = entry.timestamp + entry.tz_offset_secs;
+        let day_index = local_ts.div_euclid(86_400);
         active_day_set.insert(day_index);
 
         // 1970-01-01 was a Thursday (index 3 when Mon=0..Sun=6).
         let weekday = (day_index + 3).rem_euclid(7) as usize;
         weekday_counts[weekday] += 1;
 
-        let hour = (entry.timestamp.rem_euclid(86_400) / 3_600) as usize;
+        let hour = (local_ts.rem_euclid(86_400) / 3_600) as usize;
         hour_counts[hour] += 1;
 
         let key = contributor_key(entry);
@@ -197,8 +224,8 @@ pub fn compute_repo_stats(
             .or_insert_with(|| (entry.author_name.clone(), 0));
         slot.1 += 1;
 
-        earliest_ts = earliest_ts.min(entry.timestamp);
-        latest_ts = latest_ts.max(entry.timestamp);
+        earliest_ts = earliest_ts.min(local_ts);
+        latest_ts = latest_ts.max(local_ts);
     }
 
     let mut contributors: Vec<ContributorStat> = contrib_map
@@ -299,7 +326,8 @@ fn build_timeline(
             map.insert(d, 0);
         }
         for entry in filtered {
-            *map.entry(entry.timestamp.div_euclid(86_400)).or_insert(0) += 1;
+            let local_ts = entry.timestamp + entry.tz_offset_secs;
+            *map.entry(local_ts.div_euclid(86_400)).or_insert(0) += 1;
         }
         let buckets = map
             .into_iter()
@@ -320,8 +348,8 @@ fn build_timeline(
             map.insert(w, 0);
         }
         for entry in filtered {
-            *map.entry(entry.timestamp.div_euclid(86_400 * 7))
-                .or_insert(0) += 1;
+            let local_ts = entry.timestamp + entry.tz_offset_secs;
+            *map.entry(local_ts.div_euclid(86_400 * 7)).or_insert(0) += 1;
         }
         let buckets = map
             .into_iter()
@@ -337,7 +365,8 @@ fn build_timeline(
     } else {
         let mut map: BTreeMap<(i64, u32), usize> = BTreeMap::new();
         for entry in filtered {
-            let (y, m, _) = civil_from_days(entry.timestamp.div_euclid(86_400));
+            let local_ts = entry.timestamp + entry.tz_offset_secs;
+            let (y, m, _) = civil_from_days(local_ts.div_euclid(86_400));
             *map.entry((y, m)).or_insert(0) += 1;
         }
         let buckets = map
@@ -410,6 +439,7 @@ mod tests {
                 author_name: "Alice".into(),
                 author_email: "alice@example.com".into(),
                 timestamp: parse_ymd_date("2026-11-01").unwrap() + 36_000,
+                tz_offset_secs: 0,
                 is_merge: false,
             },
             StatsCommitEntry {
@@ -417,6 +447,7 @@ mod tests {
                 author_name: "Bob".into(),
                 author_email: "bob@example.com".into(),
                 timestamp: parse_ymd_date("2026-11-20").unwrap() + 43_200,
+                tz_offset_secs: 0,
                 is_merge: false,
             },
             StatsCommitEntry {
@@ -424,6 +455,7 @@ mod tests {
                 author_name: "Alice".into(),
                 author_email: "alice@example.com".into(),
                 timestamp: parse_ymd_date("2026-12-01").unwrap() + 50_400,
+                tz_offset_secs: 0,
                 is_merge: true,
             },
             StatsCommitEntry {
@@ -431,6 +463,7 @@ mod tests {
                 author_name: "dependabot[bot]".into(),
                 author_email: "49699333+dependabot[bot]@users.noreply.github.com".into(),
                 timestamp: parse_ymd_date("2026-12-02").unwrap() + 3_600,
+                tz_offset_secs: 0,
                 is_merge: false,
             },
         ]
@@ -473,11 +506,18 @@ mod tests {
     }
 
     #[test]
-    fn parses_git_log_stats_format() {
-        let raw = "abc123\x1fLuis\x1fluis@example.com\x1f1700000000\x1fp1 p2\n";
-        let parsed = parse_stats_log(raw);
+    fn parses_git_log_stats_format_and_local_timezone() {
+        // 14:00 UTC with -0600 offset should map to 08:00 local time.
+        let ts = parse_ymd_date("2026-12-04").unwrap() + 14 * 3_600;
+        let raw = format!("abc123\x1fLuis\x1fluis@example.com\x1f{ts} -0600\x1fp1 p2\n");
+        let parsed = parse_stats_log(&raw);
         assert_eq!(parsed.len(), 1);
         assert_eq!(parsed[0].author_name, "Luis");
+        assert_eq!(parsed[0].tz_offset_secs, -6 * 3_600);
         assert!(parsed[0].is_merge);
+
+        let report = compute_repo_stats(&parsed, &StatsFilter::default(), ts);
+        assert_eq!(report.by_hour[8].count, 1);
+        assert_eq!(report.by_hour[14].count, 0);
     }
 }

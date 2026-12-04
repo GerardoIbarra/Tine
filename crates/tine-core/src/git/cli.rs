@@ -87,7 +87,8 @@ impl GitCliRunner {
                 "log",
                 "--all",
                 "--no-color",
-                "--format=%H%x1f%an%x1f%ae%x1f%at%x1f%P",
+                "--date=raw",
+                "--format=%H%x1f%an%x1f%ae%x1f%ad%x1f%P",
             ])
             .output()
             .await?;
